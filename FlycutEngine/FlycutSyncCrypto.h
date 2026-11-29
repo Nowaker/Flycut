@@ -16,6 +16,9 @@
 // Sealed data (a credential clipping's pasteboard data, stored as a blob) is the same nonce || ciphertext || tag,
 // unencoded, with nonce = HMAC-SHA256(macKey, "flycut-blob-v1" || data)[0..15]: equal data seals the same, so a
 // blob a clipping is sealed into keeps its address however often the clipping is written out.
+// A text clipping's content id (cid) names its text without telling it, the same on every machine with the token:
+//   cid = lowercase hex HMAC-SHA256(macKey, "flycut-cid-v1" || UTF-8(text trimmed of leading and trailing Unicode
+//   White_Space)). sync-server/testdata/cid-vectors.json has the vectors.
 // linux-bridge/flycut-copyq-bridge.py and sync-server (reveal) implement the same format.
 
 #import <Foundation/Foundation.h>
@@ -30,5 +33,10 @@
 
 -(NSData *) sealData:(NSData *)data;
 -(NSData *) openData:(NSData *)sealed;
+
+-(NSString *) contentIdOfText:(NSString *)text;
+// The text without the Unicode White_Space around it, which content ids and related-entry searches compare.
++(NSString *) trimmedText:(NSString *)text;
++(NSData *) UTF8OfText:(NSString *)text;
 
 @end

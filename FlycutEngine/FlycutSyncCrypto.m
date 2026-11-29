@@ -13,6 +13,7 @@
 static NSString *const kPrefix = @"v1:";
 static const char kTagLabel[] = "flycut-v1";
 static const char kBlobNonceLabel[] = "flycut-blob-v1";
+static const char kContentIdLabel[] = "flycut-cid-v1";
 enum { kNonceLength = 16, kTagLength = CC_SHA256_DIGEST_LENGTH, kKeyLength = 32 };
 
 static NSData *HMAC(NSData *key, NSData *message)
@@ -128,6 +129,50 @@ static NSData *AESCTR(NSData *key, NSData *nonce, NSData *input)
 	if ( difference )
 		return nil;
 	return AESCTR(encryptionKey, nonce, ciphertext);
+}
+
++(NSCharacterSet *) whiteSpace
+{
+	static NSCharacterSet *set;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		NSMutableCharacterSet *whiteSpace = [[NSMutableCharacterSet alloc] init];
+		[whiteSpace addCharactersInRange:NSMakeRange(0x09, 5)];
+		[whiteSpace addCharactersInRange:NSMakeRange(0x2000, 11)];
+		static const unichar others[] = { 0x20, 0x85, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 };
+		[whiteSpace addCharactersInString:[NSString stringWithCharacters:others length:sizeof others / sizeof *others]];
+		set = [whiteSpace copy];
+		[whiteSpace release];
+	});
+	return set;
+}
+
+// Every character, unlike -dataUsingEncoding:, which drops a leading U+FEFF.
++(NSData *) UTF8OfText:(NSString *)text
+{
+	NSUInteger capacity = [text maximumLengthOfBytesUsingEncoding:NSUTF8StringEncoding], used = 0;
+	NSMutableData *data = [NSMutableData dataWithLength:capacity];
+	[text getBytes:[data mutableBytes] maxLength:capacity usedLength:&used encoding:NSUTF8StringEncoding
+		   options:0 range:NSMakeRange(0, [text length]) remainingRange:NULL];
+	[data setLength:used];
+	return data;
+}
+
++(NSString *) trimmedText:(NSString *)text
+{
+	return [text ?: @"" stringByTrimmingCharactersInSet:[self whiteSpace]];
+}
+
+-(NSString *) contentIdOfText:(NSString *)text
+{
+	NSMutableData *message = [NSMutableData dataWithBytes:kContentIdLabel length:strlen(kContentIdLabel)];
+	[message appendData:[FlycutSyncCrypto UTF8OfText:[FlycutSyncCrypto trimmedText:text]]];
+	NSData *digest = HMAC(macKey, message);
+	NSMutableString *hex = [NSMutableString stringWithCapacity:2 * [digest length]];
+	const unsigned char *bytes = [digest bytes];
+	for ( NSUInteger i = 0; i < [digest length]; i++ )
+		[hex appendFormat:@"%02x", bytes[i]];
+	return hex;
 }
 
 -(void) dealloc

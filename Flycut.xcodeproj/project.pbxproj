@@ -73,6 +73,7 @@
 		77DA6B941CB9549B0077917F /* FlycutClipping.m in Sources */ = {isa = PBXBuildFile; fileRef = 77DA6B901CB9549B0077917F /* FlycutClipping.m */; };
 		77DA6B951CB9549B0077917F /* FlycutClipping.h in Headers */ = {isa = PBXBuildFile; fileRef = 77DA6B911CB9549B0077917F /* FlycutClipping.h */; };
 		81DC85D908CEA98AEB4437A4 /* credential-rules.json in Resources */ = {isa = PBXBuildFile; fileRef = 9FDACE7308DA611506F28EA0 /* credential-rules.json */; };
+		F1839A44DD9DF09AB6E0F407 /* credential-words.txt in Resources */ = {isa = PBXBuildFile; fileRef = 83F954118AFAFD335CCF6560 /* credential-words.txt */; };
 		8D0C119F1F147E250046FAA0 /* FlycutOperator.m in Sources */ = {isa = PBXBuildFile; fileRef = 8D0C119E1F147E250046FAA0 /* FlycutOperator.m */; };
 		8D0C11A81F171B140046FAA0 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D0C11A71F171B140046FAA0 /* AppDelegate.swift */; };
 		8D0C11AA1F171B140046FAA0 /* ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D0C11A91F171B140046FAA0 /* ViewController.swift */; };
@@ -351,6 +352,7 @@
 		8F4E5CDEB6B25038AB2571C1 /* FlycutSyncCrypto.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = FlycutSyncCrypto.m; path = FlycutEngine/FlycutSyncCrypto.m; sourceTree = SOURCE_ROOT; };
 		9638F553A86B2BFF58DF5AB7 /* FlycutBlobStore.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = FlycutBlobStore.m; path = FlycutEngine/FlycutBlobStore.m; sourceTree = SOURCE_ROOT; };
 		9FDACE7308DA611506F28EA0 /* credential-rules.json */ = {isa = PBXFileReference; includeInIndex = 1; name = "credential-rules.json"; path = "FlycutEngine/credential-rules.json"; sourceTree = SOURCE_ROOT; };
+		83F954118AFAFD335CCF6560 /* credential-words.txt */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; name = "credential-words.txt"; path = "FlycutEngine/credential-words.txt"; sourceTree = SOURCE_ROOT; };
 		A5155217B7EE216430728980 /* FlycutPasteboard.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = FlycutPasteboard.m; sourceTree = "<group>"; };
 		AABE497A09FF9CD000A6A239 /* AppController.h */ = {isa = PBXFileReference; fileEncoding = 30; lastKnownFileType = sourcecode.c.h; path = AppController.h; sourceTree = "<group>"; };
 		AABE497B09FF9CD000A6A239 /* AppController.m */ = {isa = PBXFileReference; fileEncoding = 30; lastKnownFileType = sourcecode.c.objc; path = AppController.m; sourceTree = "<group>"; };
@@ -578,6 +580,7 @@
 				B337B36A7FEED20736B49677 /* FlycutSyncCrypto.h */,
 				8F4E5CDEB6B25038AB2571C1 /* FlycutSyncCrypto.m */,
 				9FDACE7308DA611506F28EA0 /* credential-rules.json */,
+				83F954118AFAFD335CCF6560 /* credential-words.txt */,
 				EC44780CAE70E42C40B34A3C /* FlycutBlobStore.h */,
 				9638F553A86B2BFF58DF5AB7 /* FlycutBlobStore.m */,
 			);
@@ -1062,6 +1065,7 @@
 				7761C8E8139BE06B000FB3AB /* RemoveShortcutRollover.tif in Resources */,
 				7794D3D5139BF28B0047E862 /* flycut.icns in Resources */,
 				81DC85D908CEA98AEB4437A4 /* credential-rules.json in Resources */,
+				F1839A44DD9DF09AB6E0F407 /* credential-words.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
