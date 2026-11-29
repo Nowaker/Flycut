@@ -111,6 +111,9 @@
 		DBEB0C9D1442F2AE0080D24E /* NSWindow+ULIZoomEffect.m in Sources */ = {isa = PBXBuildFile; fileRef = DBEB0C9B1442F2AE0080D24E /* NSWindow+ULIZoomEffect.m */; };
 		F59733242F1CF1AB74235B3D /* FlycutCredentialDetector.m in Sources */ = {isa = PBXBuildFile; fileRef = B55BAB2287FF8A7126E8C5D7 /* FlycutCredentialDetector.m */; };
 		0232495758402C7C49A89D6F /* FlycutRichClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = 941F3F724634AF1355E63C92 /* FlycutRichClipboard.m */; };
+		4ED844FB9FB610A3A2CB2E94 /* FlycutCredentialClassifier.m in Sources */ = {isa = PBXBuildFile; fileRef = 22477E834A313124BB91CC53 /* FlycutCredentialClassifier.m */; };
+		2C69A88BD6788B85F7454F42 /* FlycutRelatedChoices.m in Sources */ = {isa = PBXBuildFile; fileRef = 84C3A3D969628763A775C4B9 /* FlycutRelatedChoices.m */; };
+		E9BEC9B579507E4D99B45041 /* RelatedChoicesWindow.m in Sources */ = {isa = PBXBuildFile; fileRef = 174BA99F8C7089EF073DD3E4 /* RelatedChoicesWindow.m */; };
 		F62DA0053FE99B994157036E /* FlycutSyncCrypto.m in Sources */ = {isa = PBXBuildFile; fileRef = 8F4E5CDEB6B25038AB2571C1 /* FlycutSyncCrypto.m */; };
 /* End PBXBuildFile section */
 
@@ -349,6 +352,12 @@
 		8D84B63A1F7412E600DB58F9 /* CloudKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CloudKit.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS10.2.sdk/System/Library/Frameworks/CloudKit.framework; sourceTree = DEVELOPER_DIR; };
 		8DC9C99B1F742115003BE8B5 /* CloudKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CloudKit.framework; path = System/Library/Frameworks/CloudKit.framework; sourceTree = SDKROOT; };
 		8DF82B332098F9CA00E2A1B9 /* MJCloudKitUserDefaultsSync.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = MJCloudKitUserDefaultsSync.xcodeproj; path = MJCloudKitUserDefaultsSync/MJCloudKitUserDefaultsSync.xcodeproj; sourceTree = "<group>"; };
+		22477E834A313124BB91CC53 /* FlycutCredentialClassifier.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = FlycutCredentialClassifier.m; path = FlycutEngine/FlycutCredentialClassifier.m; sourceTree = SOURCE_ROOT; };
+		84C3A3D969628763A775C4B9 /* FlycutRelatedChoices.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = FlycutRelatedChoices.m; path = FlycutEngine/FlycutRelatedChoices.m; sourceTree = SOURCE_ROOT; };
+		174BA99F8C7089EF073DD3E4 /* RelatedChoicesWindow.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = RelatedChoicesWindow.m; sourceTree = "<group>"; };
+		818CFA2FF1D0B806CA632FD0 /* FlycutCredentialClassifier.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; name = FlycutCredentialClassifier.h; path = FlycutEngine/FlycutCredentialClassifier.h; sourceTree = SOURCE_ROOT; };
+		FA7BAF63947A2F42879EE160 /* FlycutRelatedChoices.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; name = FlycutRelatedChoices.h; path = FlycutEngine/FlycutRelatedChoices.h; sourceTree = SOURCE_ROOT; };
+		AD229798F61017BB9767DF50 /* RelatedChoicesWindow.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RelatedChoicesWindow.h; sourceTree = "<group>"; };
 		8F4E5CDEB6B25038AB2571C1 /* FlycutSyncCrypto.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = FlycutSyncCrypto.m; path = FlycutEngine/FlycutSyncCrypto.m; sourceTree = SOURCE_ROOT; };
 		9638F553A86B2BFF58DF5AB7 /* FlycutBlobStore.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = FlycutBlobStore.m; path = FlycutEngine/FlycutBlobStore.m; sourceTree = SOURCE_ROOT; };
 		9FDACE7308DA611506F28EA0 /* credential-rules.json */ = {isa = PBXFileReference; includeInIndex = 1; name = "credential-rules.json"; path = "FlycutEngine/credential-rules.json"; sourceTree = SOURCE_ROOT; };
@@ -579,6 +588,10 @@
 				941F3F724634AF1355E63C92 /* FlycutRichClipboard.m */,
 				B337B36A7FEED20736B49677 /* FlycutSyncCrypto.h */,
 				8F4E5CDEB6B25038AB2571C1 /* FlycutSyncCrypto.m */,
+				FA7BAF63947A2F42879EE160 /* FlycutRelatedChoices.h */,
+				818CFA2FF1D0B806CA632FD0 /* FlycutCredentialClassifier.h */,
+				84C3A3D969628763A775C4B9 /* FlycutRelatedChoices.m */,
+				22477E834A313124BB91CC53 /* FlycutCredentialClassifier.m */,
 				9FDACE7308DA611506F28EA0 /* credential-rules.json */,
 				83F954118AFAFD335CCF6560 /* credential-words.txt */,
 				EC44780CAE70E42C40B34A3C /* FlycutBlobStore.h */,
@@ -613,7 +626,9 @@
 				DBEB0C9A1442F2AE0080D24E /* NSWindow+ULIZoomEffect.h */,
 				DBEB0C9B1442F2AE0080D24E /* NSWindow+ULIZoomEffect.m */,
 				84F9CF650CAACE5362E4BA84 /* HistoryPanel.h */,
+				AD229798F61017BB9767DF50 /* RelatedChoicesWindow.h */,
 				6D68A2B7FD2C87403827C66A /* HistoryPanel.m */,
+				174BA99F8C7089EF073DD3E4 /* RelatedChoicesWindow.m */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -1161,6 +1176,9 @@
 				F59733242F1CF1AB74235B3D /* FlycutCredentialDetector.m in Sources */,
 				0232495758402C7C49A89D6F /* FlycutRichClipboard.m in Sources */,
 				F62DA0053FE99B994157036E /* FlycutSyncCrypto.m in Sources */,
+				E9BEC9B579507E4D99B45041 /* RelatedChoicesWindow.m in Sources */,
+				2C69A88BD6788B85F7454F42 /* FlycutRelatedChoices.m in Sources */,
+				4ED844FB9FB610A3A2CB2E94 /* FlycutCredentialClassifier.m in Sources */,
 				09A5D9566A65FD0F5881DE35 /* FlycutBlobStore.m in Sources */,
 				324B5E00D7C2214DF549447A /* FlycutPasteboard.m in Sources */,
 			);

@@ -33,6 +33,9 @@
 @property (nonatomic, readonly) NSString *localFolder;
 @property (nonatomic, readonly) NSURL *serverURL;
 @property (atomic, readonly) NSString *lastError;	// nil after a round that went through
+// Run on the main thread after a round downloaded something and before it uploads this machine's log: where
+// FlycutFolderSync applies what came, so purges and classes reach this machine's log before it goes up.
+@property (nonatomic, copy) void (^beforeUpload)(void);
 
 // The server's web history (/web/). A one-time link that signs a browser in; it works once, within two minutes.
 -(void) requestWebAdmission:(void (^)(NSURL *link, NSString *error))completion;
@@ -45,6 +48,9 @@
 // show, its sealed contents opened, with the put event it came from at the same index of events.
 -(void) searchArchive:(NSString *)words inList:(int)list limit:(NSUInteger)limit
 		   completion:(void (^)(NSArray *clippings, NSArray *events, NSUInteger matched, NSString *error))completion;
+// POST /v1/archive/related: the copies equal to a clipping ({"list", "id"}) or text ({"text"}) and the texts containing
+// it, as the server answers (sync-server/README.md, Classifying and purging).
+-(void) fetchRelatedEntries:(NSDictionary *)request completion:(void (^)(NSDictionary *answer, NSString *error))completion;
 // Fetches an archive event's pasteboard data into the store, opening sealed data, and hands back the items in
 // FlycutClipping's form; nil items when the event has none. Data the server no longer has is left out.
 -(void) importItemsOfArchiveEvent:(NSDictionary *)event intoStore:(FlycutBlobStore *)store

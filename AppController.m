@@ -15,6 +15,10 @@
 #import "AppController.h"
 #import "FlycutServerMirror.h"
 #import "FlycutCredentialDetector.h"
+#import "FlycutCredentialClassifier.h"
+#import "FlycutRelatedChoices.h"
+#import "FlycutSyncCrypto.h"
+#import "RelatedChoicesWindow.h"
 #import "FlycutPasteboard.h"
 #import "FlycutRichClipboard.h"
 #import "SGHotKey.h"
@@ -1286,7 +1290,7 @@
 				break;
 			case NSBackspaceCharacter:
             case NSDeleteCharacter:
-                if ( [flycutOperator clearItemAtStackPosition] ) {
+                if ( [flycutOperator purgeItemAtStackPosition] ) {
                     [self updateBezel];
                     [self updateMenu];
                 }
@@ -1309,7 +1313,7 @@
 
                     if ( success ) {
                         if ( modifiers & NSShiftKeyMask ) {
-                            [flycutOperator clearItemAtStackPosition];
+                            [flycutOperator purgeItemAtStackPosition];
                             [self updateBezel];
                             [self updateMenu];
                         }
@@ -1690,7 +1694,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 		NSArray *menuItems = [[[jcMenu itemArray] reverseObjectEnumerator] allObjects];
 
 		NSArray *clipStrings = [[returnedDisplayStrings reverseObjectEnumerator] allObjects];
-		NSArray *credentialFlags = [[[self credentialFlagsForDisplayed:[returnedDisplayStrings count] containing:search] reverseObjectEnumerator] allObjects];
+		NSArray *maskedTitles = [[[self maskedTitlesForDisplayed:[returnedDisplayStrings count] containing:search] reverseObjectEnumerator] allObjects];
 
 		// Figure out if the number of menu items is changing and add or remove entries as necessary.
 		// If we remove all of them and add all new ones, the menu won't redraw if the count is unchanged, so just reuse them by changing their title.
@@ -1709,8 +1713,8 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
                                        keyEquivalent:@""];
             [item setTarget:self];
             [item setEnabled:YES];
-            if ( i < [credentialFlags count] && [[credentialFlags objectAtIndex:i] boolValue] )
-                [item setAttributedTitle:[[[NSAttributedString alloc] initWithString:[clipStrings objectAtIndex:i]
+            if ( i < [maskedTitles count] && [maskedTitles objectAtIndex:i] != [NSNull null] )
+                [item setAttributedTitle:[[[NSAttributedString alloc] initWithString:[maskedTitles objectAtIndex:i]
                                                                            attributes:@{NSForegroundColorAttributeName: [NSColor systemRedColor],
                                                                                         NSFontAttributeName: [NSFont menuFontOfSize:0]}] autorelease]];
             [jcMenu insertItem:item atIndex:0];
@@ -1720,17 +1724,20 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
     });
 }
 
-// Newest first, like the display strings the menu is built from.
--(NSArray *) credentialFlagsForDisplayed:(NSUInteger)count containing:(NSString *)search
+// Newest first, like the display strings the menu is built from: a credential's masked title, NSNull otherwise.
+-(NSArray *) maskedTitlesForDisplayed:(NSUInteger)count containing:(NSString *)search
 {
 	NSArray *indexes = [flycutOperator previousIndexes:(int)count containing:search];
 	NSArray *clippings = [flycutOperator clippingsInFavorites:NO];
-	NSMutableArray *flags = [NSMutableArray arrayWithCapacity:count];
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	NSMutableArray *titles = [NSMutableArray arrayWithCapacity:count];
 	for ( NSUInteger i = 0; i < count && i < [indexes count]; i++ ) {
 		NSUInteger index = [[indexes objectAtIndex:i] unsignedIntegerValue];
-		[flags addObject:@(index < [clippings count] && [[FlycutCredentialDetector sharedDetector] isCredentialClipping:[clippings objectAtIndex:index]])];
+		FlycutClipping *clipping = index < [clippings count] ? [clippings objectAtIndex:index] : nil;
+		[titles addObject:[classifier isCredentialClipping:clipping]
+			? FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents]) : (id)[NSNull null]];
 	}
-	return flags;
+	return titles;
 }
 
 -(IBAction)processMenuClippingSelection:(id)sender
@@ -1755,7 +1762,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 -(BOOL) richFormatsAllowedFor:(NSString *)contents
 {
 	return [[NSUserDefaults standardUserDefaults] boolForKey:@"richClipboardFormats"]
-		&& ![[FlycutCredentialDetector sharedDetector] isCredential:contents];
+		&& ![[FlycutCredentialClassifier sharedClassifier] isCredentialText:contents];
 }
 
 -(void)addClipToPasteboard:(NSString*)pbFullText
@@ -1804,7 +1811,11 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 -(void) fillBezel
 {
     FlycutClipping* clipping = [flycutOperator clippingAtStackPosition];
-    [bezel setText:[NSString stringWithFormat:@"%@", [clipping contents]]];
+    // A credential stays masked here too; pasting it works as usual.
+    FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+    [bezel setText:[classifier isCredentialClipping:clipping]
+        ? FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents])
+        : [NSString stringWithFormat:@"%@", [clipping contents]]];
     [bezel setCharString:[NSString stringWithFormat:@"%d of %d", [flycutOperator stackPosition] + 1, [flycutOperator jcListCount]]];
     NSString *localizedName = [clipping appLocalizedName];
     if ( nil == localizedName )
@@ -1960,9 +1971,69 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	}];
 }
 
-- (void)historyPanel:(HistoryPanel *)panel deleteClipping:(FlycutClipping *)clipping inFavorites:(BOOL)favorites {
-	[flycutOperator deleteClipping:clipping inFavorites:favorites];
-	[self updateMenu];
+// The row's name in the dialog heading: a short preview, or the masked credential.
+- (NSString *)dialogLabelForClipping:(FlycutClipping *)clipping masked:(BOOL *)masked {
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	*masked = [classifier isCredentialClipping:clipping];
+	if ( *masked )
+		return FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents]);
+	NSString *text = [[clipping contents] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	NSRange lineEnd = [text rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]];
+	if ( lineEnd.location != NSNotFound )
+		text = [[text substringToIndex:lineEnd.location] stringByAppendingString:@" …"];
+	if ( [text length] > 60 )
+		text = [[text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:60].location] stringByAppendingString:@"…"];
+	return [NSString stringWithFormat:@"“%@”", text];
+}
+
+- (void)showRelatedDialogFor:(FlycutClipping *)clipping inList:(int)list action:(FlycutRelatedAction)action {
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	FlycutRelatedChoices *local = [[[FlycutRelatedChoices alloc] initWithAction:action target:clipping inList:list
+		history:[flycutOperator clippingsInFavorites:NO] favorites:[flycutOperator clippingsInFavorites:YES] classifier:classifier] autorelease];
+	BOOL masked = NO;
+	NSString *label = [self dialogLabelForClipping:clipping masked:&masked];
+	FlycutServerMirror *mirror = [flycutOperator serverMirror];
+	void (^lookUp)(void (^)(FlycutRelatedChoices *, NSString *)) = nil;
+	if ( mirror && ![clipping contentsDescribeItems] )
+		lookUp = ^(void (^answered)(FlycutRelatedChoices *, NSString *)) {
+			[mirror fetchRelatedEntries:@{@"text": [clipping contents] ?: @""} completion:^(NSDictionary *answer, NSString *error) {
+				answered(answer ? [[[FlycutRelatedChoices alloc] initWithAction:action target:clipping inList:list serverAnswer:answer classifier:classifier] autorelease] : nil, error);
+			}];
+		};
+	[RelatedChoicesWindow showWithChoices:local targetLabel:label targetMasked:masked lookUp:lookUp
+								localNote:mirror ? nil : @"Not syncing through a server: this Mac's history only."
+									apply:^(FlycutRelatedChoices *choices) {
+		if ( action == FlycutRelatedActionRemove )
+			[flycutOperator purgeEntries:[choices entriesToPurge]];
+		else
+			[flycutOperator classifyContentIds:[choices contentIdsToClassify]
+											as:action == FlycutRelatedActionMarkCredential ? FlycutCredentialClassCredential : FlycutCredentialClassPlain];
+		[self updateMenu];
+		if ( [historyPanel isVisible] )
+			[historyPanel reloadClippings];
+	}];
+}
+
+- (void)historyPanel:(HistoryPanel *)panel removeClipping:(FlycutClipping *)clipping inList:(int)list {
+	[self showRelatedDialogFor:clipping inList:list action:FlycutRelatedActionRemove];
+}
+
+- (void)historyPanel:(HistoryPanel *)panel classifyClipping:(FlycutClipping *)clipping inList:(int)list asCredential:(BOOL)credential {
+	[self showRelatedDialogFor:clipping inList:list action:credential ? FlycutRelatedActionMarkCredential : FlycutRelatedActionMarkPlain];
+}
+
+// A purged clipping must not linger on the clipboard either.
+- (void)operatorDidPurgeTexts:(NSArray *)texts {
+	NSString *current = [jcPasteboard stringForType:NSPasteboardTypeString];
+	if ( !current )
+		return;
+	NSString *trimmed = [FlycutSyncCrypto trimmedText:current];
+	for ( NSString *text in texts )
+		if ( [[FlycutSyncCrypto trimmedText:text] isEqualToString:trimmed] ) {
+			[jcPasteboard clearContents];
+			[self setPBBlockCount:[NSNumber numberWithInt:[jcPasteboard changeCount]]];
+			return;
+		}
 }
 
 - (void)insertClippingAtIndex:(int)index {

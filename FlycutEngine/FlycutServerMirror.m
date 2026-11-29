@@ -28,7 +28,7 @@ static NSString *const kUploadStateName = @".upload-state.json";
 	BOOL roundInFlight;
 }
 
-@synthesize localFolder, serverURL, lastError;
+@synthesize localFolder, serverURL, lastError, beforeUpload;
 
 +(NSString *) localFolderForServerURL:(NSURL *)aServerURL
 {
@@ -376,6 +376,27 @@ static BOOL IsMachineName(NSString *machine)
 	}];
 }
 
+-(void) fetchRelatedEntries:(NSDictionary *)request completion:(void (^)(NSDictionary *answer, NSString *error))completion
+{
+	NSData *body = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+	__block NSDictionary *answer = nil;
+	[self inBackground:^NSString *{
+		NSString *error = nil;
+		NSHTTPURLResponse *response = nil;
+		NSData *data = [self request:@"POST" path:@"/v1/archive/related" query:nil body:body
+							 headers:@{@"Content-Type": @"application/json"} response:&response error:&error];
+		if ( error )
+			return error;
+		NSDictionary *parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+		if ( [response statusCode] != 200 || ![parsed isKindOfClass:[NSDictionary class]] )
+			return [NSString stringWithFormat:@"%@ can't look up related entries (HTTP %ld); update flycut-sync-server", [serverURL host], (long)[response statusCode]];
+		answer = [parsed retain];
+		return nil;
+	} then:^(NSString *error) {
+		completion([answer autorelease], error);
+	}];
+}
+
 // The blob, checked against its address; nil without an error when the server doesn't have it.
 -(NSData *) blobOf:(NSString *)machine address:(NSString *)address error:(NSString **)errorOut
 {
@@ -680,6 +701,9 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 			if ( *errorOut )
 				return downloaded;
 		}
+		// What was downloaded is applied to this machine's log first, so a log purges were applied to is what goes up.
+		if ( downloaded && beforeUpload )
+			dispatch_sync(dispatch_get_main_queue(), beforeUpload);
 		[self uploadOwnLogKnowingServerSize:ownServerSize error:errorOut];
 		return downloaded;
 	}
@@ -908,6 +932,7 @@ static NSString *HexString(NSData *data)
 	[localFolder release];
 	[machineId release];
 	[lastError release];
+	[beforeUpload release];
 	[super dealloc];
 }
 

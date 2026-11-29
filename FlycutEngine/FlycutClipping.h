@@ -41,6 +41,8 @@ typedef NS_ENUM(int, FlycutCredentialState) {
     double clipRank;
 // Whether the contents look like a credential, worked out on first use (FlycutCredentialDetector)
     FlycutCredentialState credentialState;
+    NSString * credentialRule;
+    NSUInteger credentialGeneration;
     NSArray * clipItems;
     BOOL clipContentsDescribeItems;
 }
@@ -49,6 +51,9 @@ typedef NS_ENUM(int, FlycutCredentialState) {
 // {"t": pasteboard type, "b": FlycutBlobStore address, "n": byte count}. nil when the copy was
 // plain text only, so the contents are all there is.
 @property (nonatomic, copy) NSArray *items;
+// Why it counts as a credential, and which FlycutCredentialClassifier generation decided; with credentialState.
+@property (nonatomic, copy) NSString *credentialRule;
+@property (nonatomic, assign) NSUInteger credentialGeneration;
 // The contents describe the items ("[image: PNG, 1920×1080, 1.2 MB]") because they have no text.
 @property (nonatomic, assign) BOOL contentsDescribeItems;
 

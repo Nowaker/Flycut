@@ -22,6 +22,8 @@
 #import "FlycutFolderSync.h"
 #import "FlycutServerMirror.h"
 #import "FlycutBlobStore.h"
+#import "FlycutCredentialClassifier.h"
+#import "FlycutSyncCrypto.h"
 #endif
 
 @implementation FlycutOperator {
@@ -344,6 +346,7 @@
 #ifdef FLYCUT_MAC
 	blobStore = [[FlycutBlobStore alloc] initWithDirectory:[[[FlycutHistoryDB defaultPath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Blobs"]];
 	historyDB = [[FlycutHistoryDB alloc] initWithPath:[FlycutHistoryDB defaultPath]];
+	[[FlycutCredentialClassifier sharedClassifier] setHistoryDB:historyDB];
 	if ( historyDB ) {
 		if ( [[NSUserDefaults standardUserDefaults] integerForKey:@"savePreference"] >= 1 ) {
 			[self importLegacyHistory];
@@ -387,6 +390,7 @@
 	[serverMirror stop];
 	[serverMirror release];
 	serverMirror = nil;
+	[[FlycutCredentialClassifier sharedClassifier] setContentKey:nil];
 	[folderSync stop];
 	[folderSync release];
 	folderSync = nil;
@@ -443,6 +447,9 @@
 	[folderSync setDidApplyRemoteChanges:^{
 		[self adjustStackPositionIfOutOfBounds];
 	}];
+	[folderSync setDidPurgeClippings:^(NSArray *texts) {
+		[self noteTextsPurged:texts];
+	}];
 	if ( attached )
 		[self attachHistoryDB];
 
@@ -467,7 +474,14 @@
 	}
 	serverMirror = [[FlycutServerMirror alloc] initWithServerURL:server token:token localFolder:folder machineId:[folderSync machineId]];
 	// Every client with the token can read credentials; someone reading the server's files can't.
-	[folderSync setCrypto:[[[FlycutSyncCrypto alloc] initWithToken:token] autorelease]];
+	FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:token] autorelease];
+	[folderSync setCrypto:crypto];
+	// Content ids under the token's key, so classes made on any machine name the same texts here.
+	[[FlycutCredentialClassifier sharedClassifier] setContentKey:crypto];
+	// Purges and classes that came down are applied to this machine's log before it goes up.
+	[serverMirror setBeforeUpload:^{
+		[sync poll];
+	}];
 	// The first time, what the other machines have is fetched before this machine's history is shared, so their deletions stand.
 	NSString *ownLog = [folder stringByAppendingPathComponent:[[folderSync machineId] stringByAppendingPathExtension:@"jsonl"]];
 	if ( [[NSFileManager defaultManager] fileExistsAtPath:ownLog] )
@@ -476,6 +490,55 @@
 		[serverMirror syncWithCompletion:^(BOOL downloaded) {
 			startSync();
 		}];
+}
+
+-(void) noteTextsPurged:(NSArray *)texts
+{
+	if ( [texts count] && self.delegate && [self.delegate respondsToSelector:@selector(operatorDidPurgeTexts:)] )
+		[self.delegate operatorDidPurgeTexts:texts];
+}
+
+-(void) purgeEntries:(NSArray *)entries
+{
+	inhibitAutosaveClippings = YES; // Avoid saving things that the user explicitly deletes.
+	if ( folderSync )
+		[folderSync purgeEntries:entries];
+	else {
+		// Without sync there is nobody to tell: the clippings just go.
+		NSMutableArray *texts = [NSMutableArray array];
+		for ( FlycutStore *store in @[clippingStore, favoritesStore] ) {
+			NSMutableSet *ids = [NSMutableSet set];
+			for ( NSDictionary *entry in entries ) {
+				if ( [[entry objectForKey:@"list"] intValue] != [store persistenceListId] )
+					continue;
+				int index = [store indexOfClippingWithId:[entry objectForKey:@"id"]];
+				if ( index < 0 )
+					continue;
+				FlycutClipping *clipping = [store clippingAtPosition:index];
+				[ids addObject:[clipping clipId]];
+				if ( ![clipping contentsDescribeItems] && [clipping contents] )
+					[texts addObject:[clipping contents]];
+			}
+			if ( [ids count] )
+				[store purgeClippingsWithIds:ids];
+		}
+		[self noteTextsPurged:texts];
+	}
+	inhibitAutosaveClippings = NO;
+	[self adjustStackPositionIfOutOfBounds];
+	[self actionAfterListModification];
+}
+
+-(void) classifyContentIds:(NSArray *)cids as:(NSString *)cls
+{
+	if ( folderSync ) {
+		[folderSync classifyContentIds:cids as:cls];
+		return;
+	}
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	int64_t at = (int64_t)([[NSDate date] timeIntervalSince1970] * 1000);
+	for ( NSString *cid in cids )
+		[classifier applyClass:cls toContentId:cid at:at machine:@"local"];
 }
 
 -(NSString *) syncStatus
@@ -978,20 +1041,6 @@
 	return contents;
 }
 
--(void) deleteClipping:(FlycutClipping *)clipping inFavorites:(BOOL)favorites
-{
-	FlycutStore *store = [self storeForFavorites:favorites];
-	int index = [store indexOfClippingIdenticalTo:clipping];
-	if ( index < 0 )
-		return;
-
-	inhibitAutosaveClippings = YES; // Avoid saving things that the user explicitly deletes.
-	[store clearItem:index];
-	inhibitAutosaveClippings = NO;
-	[self adjustStackPositionIfOutOfBounds];
-	[self actionAfterListModification];
-}
-
 -(void)setDisableStoreTo:(bool) value
 {
     disableStore = value;
@@ -1128,6 +1177,17 @@
 	}
 	return NO;
 }
+
+#ifdef FLYCUT_MAC
+-(bool)purgeItemAtStackPosition
+{
+	FlycutClipping *clipping = [clippingStore jcListCount] > stackPosition ? [clippingStore clippingAtPosition:stackPosition] : nil;
+	if ( ![clipping clipId] )
+		return NO;
+	[self purgeEntries:@[@{@"list": @([clippingStore persistenceListId]), @"id": [clipping clipId]}]];
+	return YES;
+}
+#endif
 
 -(bool)clearItemAtStackPosition
 {

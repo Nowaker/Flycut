@@ -13,7 +13,8 @@ for L in {10..64}; do
 	[[ -s $corpora/$L.txt ]] || pwgen -sn -H "$corpora/seed#$L" $L 300 > $corpora/$L.txt
 done
 xcrun clang -fno-objc-arc -Wall -Wno-deprecated-declarations -Wno-nullability-completeness -I. -IFlycutEngine \
-	-framework Foundation -framework Security -o tmp/engine-tests/engine-tests \
+	-framework Foundation -framework Security -lsqlite3 -o tmp/engine-tests/engine-tests \
 	Tests/Engine/engine-tests.m FlycutEngine/FlycutCredentialDetector.m FlycutEngine/FlycutSyncCrypto.m \
-	FlycutEngine/FlycutClipping.m
+	FlycutEngine/FlycutClipping.m FlycutEngine/FlycutCredentialClassifier.m FlycutEngine/FlycutRelatedChoices.m \
+	FlycutEngine/FlycutFolderSync.m FlycutEngine/FlycutHistoryDB.m FlycutEngine/FlycutStore.m FlycutEngine/FlycutBlobStore.m
 tmp/engine-tests/engine-tests FlycutEngine $corpora Tests/Engine/fixtures sync-server/testdata "$@"

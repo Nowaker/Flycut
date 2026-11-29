@@ -10,7 +10,7 @@
 #import <sqlite3.h>
 #import <sys/stat.h>
 
-static const int kSchemaVersion = 3;
+static const int kSchemaVersion = 4;
 
 @implementation FlycutHistoryDB {
 	sqlite3 *db;
@@ -123,9 +123,24 @@ static const int kSchemaVersion = 3;
 		BOOL added = [self exec:@"BEGIN"]
 			&& [self exec:@"ALTER TABLE clips ADD COLUMN items TEXT"]
 			&& [self exec:@"ALTER TABLE clips ADD COLUMN described INTEGER NOT NULL DEFAULT 0"]
-			&& [self exec:[NSString stringWithFormat:@"PRAGMA user_version = %d", kSchemaVersion]]
+			&& [self exec:@"PRAGMA user_version = 3"]
 			&& [self exec:@"COMMIT"];
 		if ( !added ) {
+			[self exec:@"ROLLBACK"];
+			return NO;
+		}
+	}
+	if ( [self schemaVersion] < 4 ) {
+		// Texts the user classified (newest change per content id wins), texts the rules ever took for credentials
+		// (so they stay credentials when the rules change), and purges: no put or del of a purged clipping as old
+		// as the purge counts again, from any machine.
+		BOOL created = [self exec:@"BEGIN"]
+			&& [self exec:@"CREATE TABLE credential_class (cid TEXT PRIMARY KEY, cls TEXT NOT NULL, at INTEGER NOT NULL, machine TEXT NOT NULL)"]
+			&& [self exec:@"CREATE TABLE credential_remembered (cid TEXT PRIMARY KEY, rule TEXT NOT NULL)"]
+			&& [self exec:@"CREATE TABLE sync_purge (list INTEGER NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (list, id))"]
+			&& [self exec:[NSString stringWithFormat:@"PRAGMA user_version = %d", kSchemaVersion]]
+			&& [self exec:@"COMMIT"];
+		if ( !created ) {
 			[self exec:@"ROLLBACK"];
 			return NO;
 		}
@@ -330,6 +345,93 @@ static NSArray *ItemsFromJSON(NSString *json)
 	sqlite3_finalize(statement);
 }
 
+#pragma mark Credential classes and purges
+
+-(NSDictionary *) credentialClasses
+{
+	NSMutableDictionary *classes = [NSMutableDictionary dictionary];
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"SELECT cid, cls, at, machine FROM credential_class" into:&statement] )
+		while ( sqlite3_step(statement) == SQLITE_ROW )
+			[classes setObject:@{@"cls": columnString(statement, 1), @"at": @(sqlite3_column_int64(statement, 2)), @"m": columnString(statement, 3)}
+						forKey:columnString(statement, 0)];
+	sqlite3_finalize(statement);
+	return classes;
+}
+
+-(void) setCredentialClass:(NSString *)cls at:(int64_t)at machine:(NSString *)machine forContentId:(NSString *)cid
+{
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"INSERT OR REPLACE INTO credential_class (cid, cls, at, machine) VALUES (?, ?, ?, ?)" into:&statement] ) {
+		bindString(statement, 1, cid);
+		bindString(statement, 2, cls);
+		sqlite3_bind_int64(statement, 3, at);
+		bindString(statement, 4, machine ?: @"");
+		[self step:statement];
+	}
+	sqlite3_finalize(statement);
+}
+
+-(NSDictionary *) rememberedCredentials
+{
+	NSMutableDictionary *remembered = [NSMutableDictionary dictionary];
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"SELECT cid, rule FROM credential_remembered" into:&statement] )
+		while ( sqlite3_step(statement) == SQLITE_ROW )
+			[remembered setObject:columnString(statement, 1) forKey:columnString(statement, 0)];
+	sqlite3_finalize(statement);
+	return remembered;
+}
+
+-(void) rememberCredentialRule:(NSString *)rule forContentId:(NSString *)cid
+{
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"INSERT OR REPLACE INTO credential_remembered (cid, rule) VALUES (?, ?)" into:&statement] ) {
+		bindString(statement, 1, cid);
+		bindString(statement, 2, rule);
+		[self step:statement];
+	}
+	sqlite3_finalize(statement);
+}
+
+-(NSDictionary *) purges
+{
+	NSMutableDictionary *purges = [NSMutableDictionary dictionary];
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"SELECT list, id, at FROM sync_purge" into:&statement] )
+		while ( sqlite3_step(statement) == SQLITE_ROW )
+			[purges setObject:@(sqlite3_column_int64(statement, 2))
+					   forKey:[NSString stringWithFormat:@"%d/%@", sqlite3_column_int(statement, 0), columnString(statement, 1)]];
+	sqlite3_finalize(statement);
+	return purges;
+}
+
+-(int64_t) purgeAtForClipId:(NSString *)clipId inList:(FlycutHistoryList)list
+{
+	sqlite3_stmt *statement = NULL;
+	int64_t at = 0;
+	if ( [self prepare:"SELECT at FROM sync_purge WHERE list = ? AND id = ?" into:&statement] ) {
+		sqlite3_bind_int(statement, 1, list);
+		bindString(statement, 2, clipId);
+		if ( sqlite3_step(statement) == SQLITE_ROW )
+			at = sqlite3_column_int64(statement, 0);
+	}
+	sqlite3_finalize(statement);
+	return at;
+}
+
+-(void) setPurgeAt:(int64_t)at forClipId:(NSString *)clipId inList:(FlycutHistoryList)list
+{
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"INSERT INTO sync_purge (list, id, at) VALUES (?, ?, ?) ON CONFLICT (list, id) DO UPDATE SET at = MAX(at, excluded.at)" into:&statement] ) {
+		sqlite3_bind_int(statement, 1, list);
+		bindString(statement, 2, clipId);
+		sqlite3_bind_int64(statement, 3, at);
+		[self step:statement];
+	}
+	sqlite3_finalize(statement);
+}
+
 #pragma mark FlycutStorePersistence
 
 - (void)store:(FlycutStore *)store didSaveClipping:(FlycutClipping *)clipping
@@ -346,6 +448,11 @@ static NSArray *ItemsFromJSON(NSString *json)
 		[self step:removeStatement];
 	}
 	[self exec:@"RELEASE remove_clippings"];
+}
+
+- (void)store:(FlycutStore *)store didPurgeClippings:(NSArray *)clippings
+{
+	[self store:store didRemoveClippings:clippings];
 }
 
 - (void)store:(FlycutStore *)store didDropClippings:(NSArray *)clippings

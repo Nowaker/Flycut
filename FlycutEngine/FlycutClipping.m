@@ -15,6 +15,7 @@
 @implementation FlycutClipping
 
 @synthesize items = clipItems, contentsDescribeItems = clipContentsDescribeItems;
+@synthesize credentialRule, credentialGeneration;
 
 -(id) init
 {
@@ -317,6 +318,7 @@
     [appBundleURL release];
     [clipId release];
     [clipItems release];
+    [credentialRule release];
     clipDisplayLength = 0;
     [clipDisplayString release];
     clipHasName = 0;

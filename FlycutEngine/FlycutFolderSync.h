@@ -16,11 +16,19 @@
 //    "items":[[{"t":"<pasteboard type>","b":"<sha256>","n":<bytes>,"s":true}, ...], ...],"described":true}
 //   {"v":1,"op":"del","list":0,"id":"<uuid>","at":<ms>,"m":"<machine>"}
 //   {"v":1,"op":"clear","list":0,"at":<ms>,"m":"<machine>"}
+//   {"v":1,"op":"class","cid":"<content id>","cls":"credential"|"plain","at":<ms>,"m":"<machine>"}
+//   {"v":1,"op":"purge","list":0,"id":"<uuid>","at":<ms>,"m":"<machine>"}
 //
 // list is 0 for history and 1 for favorites. For each clipping the event with the greatest
 // (at, m) wins, whichever file it is read from and in whatever order, so every machine ends up
 // with the same history. Removals by local retention (remember limit, age) are not shared:
 // a machine keeping less history doesn't shorten anyone else's.
+//
+// A put of a text clipping carries its content id, "cid" (FlycutSyncCrypto -contentIdOfText:). A class says whether
+// that text is a credential, for every copy of it (FlycutCredentialClassifier); each machine then seals or opens its
+// own lines of it to match. A purge is a user's delete: a tombstone, kept by compaction forever, that voids every
+// put and del of the clipping as old as it from any machine; each machine drops the voided lines from its own file
+// (sync-server drops them from the others' copies). Older removals by "del" still count.
 //
 // items (only when the copy had more than plain text) are its pasteboard items, each a list of
 // representations whose data is the file blobs/<machine>/<b>, named by the SHA-256 of its bytes and
@@ -33,6 +41,8 @@
 #import "FlycutSyncCrypto.h"
 #import "FlycutCredentialDetector.h"
 #import "FlycutBlobStore.h"
+
+@class FlycutCredentialClassifier;
 
 @interface FlycutFolderSync : NSObject <FlycutStorePersistence>
 
@@ -59,10 +69,10 @@
 
 // With a crypto, credential clippings are written as {"enc": sealed text} instead of "contents", and
 // sealed clippings from other machines are opened; without one, sealed clippings can't be read and are skipped.
-// The first start with a crypto (and again whenever the credential rules change) rewrites this machine's file so
-// credentials it wrote before are sealed too.
+// Every start, and every class or purge, rewrites this machine's file when it has to: credentials it wrote before
+// are sealed too, texts classified plain opened, purged clippings' lines dropped.
 @property (nonatomic, retain) FlycutSyncCrypto *crypto;
-@property (nonatomic, retain) FlycutCredentialDetector *credentialDetector;	// default: the shared one
+@property (nonatomic, retain) FlycutCredentialClassifier *classifier;	// default: the shared one
 // Where clippings' pasteboard data is kept on this machine; without one, only text is shared.
 @property (nonatomic, retain) FlycutBlobStore *blobStore;
 
@@ -73,5 +83,12 @@
 
 // Called on the main thread after changes from other machines were applied to the stores.
 @property (nonatomic, copy) void (^didApplyRemoteChanges)(void);
+// Called with the texts of clippings purged here or by another machine, so a clipboard still holding one is cleared.
+@property (nonatomic, copy) void (^didPurgeClippings)(NSArray *texts);
+
+// Purges clippings by {"list", "id"}, whether or not this machine has them; those it has leave their store.
+-(void) purgeEntries:(NSArray *)entries;
+// Classifies texts by content id for every machine.
+-(void) classifyContentIds:(NSArray *)cids as:(NSString *)cls;
 
 @end

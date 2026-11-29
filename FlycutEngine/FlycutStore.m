@@ -274,6 +274,16 @@ static BOOL ClippingOutranks(FlycutClipping *a, FlycutClipping *b)
 
 -(void) removeClippingsWithIds:(NSSet *)clipIds
 {
+	[self removeClippingsWithIds:clipIds purging:NO];
+}
+
+-(void) purgeClippingsWithIds:(NSSet *)clipIds
+{
+	[self removeClippingsWithIds:clipIds purging:YES];
+}
+
+-(void) removeClippingsWithIds:(NSSet *)clipIds purging:(BOOL)purging
+{
 	NSMutableArray *removedClippings = [NSMutableArray array];
 	[self delegateBeginUpdates];
 	for ( int i = (int)[jcList count] - 1 ; i >= 0 ; i-- ) {
@@ -285,7 +295,10 @@ static BOOL ClippingOutranks(FlycutClipping *a, FlycutClipping *b)
 		[jcList removeObjectAtIndex:i];
 		[self delegateDeleteClippingAtIndex:i];
 	}
-	[self persistRemovedClippings:removedClippings];
+	if ( purging && [removedClippings count] && [self.persistence respondsToSelector:@selector(store:didPurgeClippings:)] )
+		[self.persistence store:self didPurgeClippings:removedClippings];
+	else
+		[self persistRemovedClippings:removedClippings];
 	if ( [removedClippings count] )
 		modifiedSinceLastSaveStore = YES;
 	[self delegateEndUpdates];

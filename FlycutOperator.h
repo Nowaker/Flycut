@@ -25,6 +25,8 @@
 @protocol FlycutOperatorDelegate <NSObject>
 @optional
 - (NSString*)alertWithMessageText:(NSString*)message informationText:(NSString*)information buttonsTexts:(NSArray*)buttons;
+// Clippings with these texts were removed everywhere, here or on another machine: a clipboard still holding one goes.
+- (void)operatorDidPurgeTexts:(NSArray*)texts;
 @end
 
 @interface FlycutOperator : NSObject <FlycutStoreDeleteDelegate> {
@@ -85,6 +87,13 @@
 // A clipping from the server's archive (FlycutServerMirror -searchArchive:...) becomes a new copy at the top of
 // history, with its data fetched; the completion gets that top clipping.
 -(void)addArchivedClipping:(FlycutClipping *)clipping fromEvent:(NSDictionary *)event completion:(void (^)(FlycutClipping *added))completion;
+// The user's delete: the clippings ({"list", "id"}) go from every machine syncing with this one, whether this Mac
+// has them or not.
+-(void)purgeEntries:(NSArray *)entries;
+// The user's say on whether texts (by content id, FlycutCredentialClassifier) are credentials, for every machine.
+-(void)classifyContentIds:(NSArray *)cids as:(NSString *)cls;
+// The user's delete of the clipping at the stack position (purgeEntries:); clearItemAtStackPosition only moves it out.
+-(bool)purgeItemAtStackPosition;
 #endif
 -(bool) saveFromStack;
 -(bool)clearItemAtStackPosition;
@@ -144,7 +153,6 @@
 -(NSArray *) previousIndexes:(int)howMany containing:(NSString*)search; // This method is in newest-first order.
 -(NSArray *) clippingsInFavorites:(BOOL)favorites;
 -(NSString *) pasteContentsOfClipping:(FlycutClipping *)clipping inFavorites:(BOOL)favorites;
--(void) deleteClipping:(FlycutClipping *)clipping inFavorites:(BOOL)favorites;
 -(void)setDisableStoreTo:(bool) value;
 -(bool)storeDisabled;
 -(void)setClippingsStoreDelegate:(id<FlycutStoreDelegate>) delegate;

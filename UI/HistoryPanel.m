@@ -8,7 +8,7 @@
 
 #import "HistoryPanel.h"
 #import <Carbon/Carbon.h>
-#import "FlycutCredentialDetector.h"
+#import "FlycutCredentialClassifier.h"
 
 static const CGFloat kMargin = 12;
 static const CGFloat kRowHeight = 38;
@@ -26,11 +26,55 @@ static NSString * const kCellIdentifier = @"HistoryPanelClipping";
 }
 @end
 
+// The preview's Copy puts the whole clipping, every format it was copied with, on the pasteboard unless text of the
+// clipping is selected: an image's preview has no text to copy, a masked credential shows no real text.
+@interface HistoryPreviewTextView : NSTextView
+@property (nonatomic, assign) BOOL copiesWholeClippingOnly;
+@property (nonatomic, copy) void (^copyWholeClipping)(void);
+@end
+
+@implementation HistoryPreviewTextView
+@synthesize copiesWholeClippingOnly, copyWholeClipping;
+
+- (BOOL)selectionIsText
+{
+	NSRange range = [self selectedRange];
+	if ( range.length == 0 || copiesWholeClippingOnly )
+		return NO;
+	NSString *selected = [[[self textStorage] string] substringWithRange:range];
+	unichar attachment = NSAttachmentCharacter;
+	return [selected rangeOfString:[NSString stringWithCharacters:&attachment length:1]].location == NSNotFound;
+}
+
+- (void)copy:(id)sender
+{
+	if ( copyWholeClipping && ![self selectionIsText] ) {
+		copyWholeClipping();
+		return;
+	}
+	[super copy:sender];
+}
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item
+{
+	if ( [item action] == @selector(copy:) && copyWholeClipping )
+		return YES;
+	return [super validateUserInterfaceItem:item];
+}
+
+- (void)dealloc
+{
+	[copyWholeClipping release];
+	[super dealloc];
+}
+@end
+
 @implementation HistoryPanel {
 	NSSearchField *searchField;
 	NSSegmentedControl *listSwitch;
 	NSTableView *table;
-	NSTextView *preview;
+	HistoryPreviewTextView *preview;
+	FlycutClipping *revealedClipping;	// the credential whose text is shown, until the selection moves
 	NSTextField *statusLabel;
 	NSArray *allClippings;
 	NSArray *shownClippings;
@@ -134,6 +178,9 @@ static NSString * const kCellIdentifier = @"HistoryPanelClipping";
 	table.target = self;
 	table.action = @selector(tableClicked:);
 	table.doubleAction = @selector(tableDoubleClicked:);
+	NSMenu *rowMenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+	rowMenu.delegate = self;
+	table.menu = rowMenu;
 
 	NSScrollView *tableScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(kMargin, listBottom, listWidth, listHeight)] autorelease];
 	tableScroll.documentView = table;
@@ -148,7 +195,10 @@ static NSString * const kCellIdentifier = @"HistoryPanelClipping";
 	previewScroll.hasVerticalScroller = YES;
 	previewScroll.borderType = NSNoBorder;
 	previewScroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable | NSViewMinXMargin;
-	preview = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, previewScroll.contentSize.width, previewScroll.contentSize.height)];
+	preview = [[HistoryPreviewTextView alloc] initWithFrame:NSMakeRect(0, 0, previewScroll.contentSize.width, previewScroll.contentSize.height)];
+	preview.copyWholeClipping = ^{
+		[self copyWholeSelected];
+	};
 	preview.editable = NO;
 	preview.selectable = YES;
 	preview.richText = NO;
@@ -208,6 +258,8 @@ static NSString * const kCellIdentifier = @"HistoryPanelClipping";
 
 - (void)dismiss
 {
+	[revealedClipping release];
+	revealedClipping = nil;
 	[self orderOut:nil];
 }
 
@@ -470,13 +522,25 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	[self moveSelectionBy:-1];
 }
 
+- (BOOL)isMasked:(FlycutClipping *)clipping
+{
+	return clipping != revealedClipping && [[FlycutCredentialClassifier sharedClassifier] isCredentialClipping:clipping];
+}
+
 - (void)updatePreview
 {
 	FlycutClipping *clipping = [self selectedClipping];
-	NSString *contents = [clipping contents] ?: @"";
+	BOOL masked = [self isMasked:clipping];
+	preview.copiesWholeClippingOnly = masked || [clipping contentsDescribeItems];
+	preview.textColor = masked ? [NSColor systemRedColor] : [NSColor textColor];
+	NSString *contents = masked ? [FlycutMaskedCredential([[FlycutCredentialClassifier sharedClassifier] credentialTitleOfClipping:clipping], [clipping contents])
+								   stringByAppendingString:@"\n\nReveal it with ⌘R or the row's context menu. Copy and paste work as usual."]
+		: [clipping contents] ?: @"";
 	if ( [contents length] > kPreviewLimit )
 		contents = [[contents substringToIndex:kPreviewLimit] stringByAppendingString:@"\n…"];
 	[preview setString:contents];
+	if ( masked )
+		[preview setTextColor:[NSColor systemRedColor]];
 
 	NSImage *image = nil;
 	if ( [clipping items] && [self.historyDelegate respondsToSelector:@selector(historyPanel:imageForClipping:)] )
@@ -512,7 +576,7 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	else if ( archiveSearched )
 		count = [count stringByAppendingFormat:@" · %lu more on server", (unsigned long)[serverClippings count]];
 	NSString *other = showsFavorites ? @"history" : @"favorites";
-	statusLabel.stringValue = [NSString stringWithFormat:@"%@     ⏎ paste    ⌘⏎ copy    ⌘⌫ delete    ⇥ %@    esc close", count, other];
+	statusLabel.stringValue = [NSString stringWithFormat:@"%@     ⏎ paste    ⌘⏎ copy    ⌘R reveal    ⌘⌫ remove    ⇥ %@    esc close", count, other];
 	if ( self.recordingPaused ) {
 		statusLabel.stringValue = [@"Not recording copies (option-click ✄ to resume) · " stringByAppendingString:statusLabel.stringValue];
 		statusLabel.textColor = [NSColor systemRedColor];
@@ -542,11 +606,110 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 		[self.historyDelegate historyPanel:self copyClipping:clipping inFavorites:showsFavorites];
 }
 
+- (int)listOfRow:(NSInteger)row
+{
+	NSDictionary *event = [self archiveEventAtRow:row];
+	return event ? [[event objectForKey:@"list"] intValue] : showsFavorites ? 1 : 0;
+}
+
+- (void)removeRow:(NSInteger)row
+{
+	FlycutClipping *clipping = [[[self clippingAtRow:row] retain] autorelease];
+	if ( nil == clipping )
+		return;
+	int list = [self listOfRow:row];
+	[self dismiss];
+	[self.historyDelegate historyPanel:self removeClipping:clipping inList:list];
+}
+
+- (void)classifyRow:(NSInteger)row asCredential:(BOOL)credential
+{
+	FlycutClipping *clipping = [[[self clippingAtRow:row] retain] autorelease];
+	if ( nil == clipping || [clipping contentsDescribeItems] )
+		return;
+	int list = [self listOfRow:row];
+	[self dismiss];
+	[self.historyDelegate historyPanel:self classifyClipping:clipping inList:list asCredential:credential];
+}
+
 - (void)deleteSelected
 {
-	FlycutClipping *clipping = [self selectedLocalClipping];
-	if ( nil != clipping )
-		[self.historyDelegate historyPanel:self deleteClipping:clipping inFavorites:showsFavorites];
+	[self removeRow:[table selectedRow]];
+}
+
+- (void)toggleRevealOfRow:(NSInteger)row
+{
+	FlycutClipping *clipping = [self clippingAtRow:row];
+	if ( ![[FlycutCredentialClassifier sharedClassifier] isCredentialClipping:clipping] )
+		return;
+	[revealedClipping release];
+	revealedClipping = clipping == revealedClipping ? nil : [clipping retain];
+	[table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndex:row] columnIndexes:[NSIndexSet indexSetWithIndex:0]];
+	if ( row == [table selectedRow] )
+		[self updatePreview];
+}
+
+// Every format the clipping was copied with, without closing the window or pasting.
+- (void)copyWholeSelected
+{
+	NSInteger row = [table selectedRow];
+	FlycutClipping *clipping = [self clippingAtRow:row];
+	NSDictionary *event = [self archiveEventAtRow:row];
+	if ( nil == clipping )
+		return;
+	if ( event )
+		[self.historyDelegate historyPanel:self chooseArchivedClipping:clipping event:event paste:NO];
+	else
+		[self.historyDelegate historyPanel:self copyClipping:clipping inFavorites:showsFavorites];
+}
+
+#pragma mark Row menu
+
+- (void)menuNeedsUpdate:(NSMenu *)menu
+{
+	[menu removeAllItems];
+	NSInteger row = [table clickedRow];
+	FlycutClipping *clipping = [self clippingAtRow:row];
+	if ( nil == clipping || ![self isSelectableRow:row] )
+		return;
+	[self selectRow:row];
+	BOOL credential = [[FlycutCredentialClassifier sharedClassifier] isCredentialClipping:clipping];
+	NSMenuItem *item;
+	if ( credential ) {
+		item = [menu addItemWithTitle:clipping == revealedClipping ? @"Hide" : @"Reveal" action:@selector(revealClickedRow:) keyEquivalent:@"r"];
+		item.target = self;
+	}
+	item = [menu addItemWithTitle:@"Copy" action:@selector(copyClickedRow:) keyEquivalent:@""];
+	item.target = self;
+	[menu addItem:[NSMenuItem separatorItem]];
+	if ( ![clipping contentsDescribeItems] ) {
+		item = [menu addItemWithTitle:credential ? @"Not a Credential…" : @"Mark as Credential…" action:@selector(classifyClickedRow:) keyEquivalent:@""];
+		item.target = self;
+		item.tag = credential ? 0 : 1;
+	}
+	item = [menu addItemWithTitle:@"Remove Everywhere…" action:@selector(removeClickedRow:) keyEquivalent:@"\b"];
+	item.target = self;
+}
+
+- (void)revealClickedRow:(id)sender
+{
+	[self toggleRevealOfRow:[table clickedRow]];
+}
+
+- (void)copyClickedRow:(id)sender
+{
+	[self selectRow:[table clickedRow]];
+	[self copyWholeSelected];
+}
+
+- (void)classifyClickedRow:(NSMenuItem *)sender
+{
+	[self classifyRow:[table clickedRow] asCredential:sender.tag == 1];
+}
+
+- (void)removeClickedRow:(id)sender
+{
+	[self removeRow:[table clickedRow]];
 }
 
 - (void)tableClicked:(id)sender
@@ -574,7 +737,11 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 				[self chooseSelectedAndPaste:NO];
 				return YES;
 			case kVK_Delete:
+			case kVK_ForwardDelete:
 				[self deleteSelected];
+				return YES;
+			case kVK_ANSI_R:
+				[self toggleRevealOfRow:[table selectedRow]];
 				return YES;
 			case kVK_ANSI_W:
 				[self dismiss];
@@ -604,6 +771,12 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 		[self selectRow:[self rowCount] - 1 towards:-1];
 	else if ( command == @selector(insertNewline:) )
 		[self chooseSelectedAndPaste:YES];
+	// Delete removes the selected clipping once there is no search left to edit; holding it down to clear the
+	// search doesn't run on into a removal.
+	else if ( (command == @selector(deleteBackward:) || command == @selector(deleteForward:)) && [[searchField stringValue] length] == 0 ) {
+		if ( ![[NSApp currentEvent] isARepeat] )
+			[self deleteSelected];
+	}
 	else if ( command == @selector(insertTab:) || command == @selector(insertBacktab:) )
 		[self setShowsFavorites:!showsFavorites];
 	else if ( command == @selector(cancelOperation:) ) {
@@ -691,8 +864,11 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 
 	FlycutClipping *clipping = [self clippingAtRow:row];
 	NSDictionary *event = [self archiveEventAtRow:row];
-	cell.textField.stringValue = [self titleForClipping:clipping];
-	cell.textField.textColor = [[FlycutCredentialDetector sharedDetector] isCredentialClipping:clipping] ? [NSColor systemRedColor]
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	BOOL credential = [classifier isCredentialClipping:clipping];
+	cell.textField.stringValue = credential && clipping != revealedClipping
+		? FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents]) : [self titleForClipping:clipping];
+	cell.textField.textColor = credential ? [NSColor systemRedColor]
 		: [clipping contentsDescribeItems] ? [NSColor secondaryLabelColor] : [NSColor labelColor];
 	NSString *details = [self subtitleForClipping:clipping];
 	if ( event ) {
@@ -707,6 +883,16 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 
 - (void)tableViewSelectionDidChange:(NSNotification *)notification
 {
+	// A revealed credential is masked again once another row is chosen.
+	if ( revealedClipping && revealedClipping != [self selectedClipping] ) {
+		NSUInteger local = [shownClippings indexOfObjectIdenticalTo:revealedClipping];
+		[revealedClipping release];
+		revealedClipping = nil;
+		if ( local != NSNotFound )
+			[table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndex:local] columnIndexes:[NSIndexSet indexSetWithIndex:0]];
+		else
+			[table reloadData];
+	}
 	[self updatePreview];
 }
 
@@ -769,6 +955,7 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	[listSwitch release];
 	[table release];
 	[preview release];
+	[revealedClipping release];
 	[statusLabel release];
 	[allClippings release];
 	[shownClippings release];

@@ -45,6 +45,8 @@ typedef NS_ENUM(int, FlycutHistoryList) {
 @optional
 // Removed by local retention (remember limit, age) or hidden as a duplicate of an equal clipping, rather than by the user.
 - (void)store:(FlycutStore*)store didDropClippings:(NSArray*)clippings;
+// Removed by the user everywhere (a sync shares it as a purge); without this, didRemoveClippings.
+- (void)store:(FlycutStore*)store didPurgeClippings:(NSArray*)clippings;
 @end
 
 @interface FlycutStore : NSObject {
@@ -118,6 +120,8 @@ typedef NS_ENUM(int, FlycutHistoryList) {
 -(void) placeClippings:(NSArray *)clippings;
 -(int) indexOfClippingWithId:(NSString *)clipId;
 -(void) removeClippingsWithIds:(NSSet *)clipIds;
+// The user's delete: gone from every machine, not only from this list here.
+-(void) purgeClippingsWithIds:(NSSet *)clipIds;
 
 // Delete a clipping
 -(void) clearItem:(int)index;

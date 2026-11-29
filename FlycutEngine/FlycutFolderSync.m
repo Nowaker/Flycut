@@ -7,6 +7,7 @@
 //
 
 #import "FlycutFolderSync.h"
+#import "FlycutCredentialClassifier.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -54,9 +55,17 @@ static NSString *HexString(NSData *data)
 	int64_t lastLocalAt;
 	NSMutableSet *otherMachines;
 	NSMutableDictionary *pendingChanges[2];	// per list: clip id -> clipping to place, or NSNull to remove
+	NSMutableDictionary *purges;	// "<list>/<clip id>" -> the newest purge's at
+	BOOL ownLogNeedsRewrite;
+	NSMutableArray *purgedTexts;	// of clippings purged by other machines in this poll
 }
 
-@synthesize folder, machineId, lastError, pollInterval, compactionThreshold, didApplyRemoteChanges, crypto, credentialDetector, blobStore;
+@synthesize folder, machineId, lastError, pollInterval, compactionThreshold, didApplyRemoteChanges, didPurgeClippings, crypto, classifier, blobStore;
+
+static NSString *PurgeKey(int list, NSString *clipId)
+{
+	return [NSString stringWithFormat:@"%d/%@", list, clipId];
+}
 
 +(NSString *) blobDirectoryForMachine:(NSString *)machine inFolder:(NSString *)aFolder
 {
@@ -112,7 +121,9 @@ static NSString *HexString(NSData *data)
 	pollInterval = 2.0;
 	compactionThreshold = 1000;
 	machineId = [[self loadOrCreateMachineId] copy];
-	credentialDetector = [[FlycutCredentialDetector sharedDetector] retain];
+	classifier = [[FlycutCredentialClassifier sharedClassifier] retain];
+	purges = [[historyDB purges] mutableCopy] ?: [[NSMutableDictionary alloc] init];
+	purgedTexts = [[NSMutableArray alloc] init];
 	return self;
 }
 
@@ -174,7 +185,7 @@ static NSString *HexString(NSData *data)
 	if ( ![[NSFileManager defaultManager] fileExistsAtPath:[self ownLogPath]] )
 		[self exportHistory];
 	else {
-		[self sealCredentialsInOwnLogIfNeeded];
+		[self rewriteOwnLog];
 		[self compactOwnLogIfNeeded];
 		[self removeUnreferencedOwnBlobs];
 	}
@@ -246,6 +257,8 @@ static NSString *HexString(NSData *data)
 		@"rank": @([clipping rank]), @"contents": [clipping contents] ?: @"", @"ts": @([clipping timestamp])}];
 	if ( [clipping contentsDescribeItems] )
 		[event setObject:@YES forKey:@"described"];
+	else
+		[event setObject:[classifier contentIdOfText:[clipping contents]] forKey:@"cid"];
 	NSArray *items = [self eventItemsForClipping:clipping sealed:[self eventNeedsSealing:event]];
 	if ( [items count] )
 		[event setObject:items forKey:@"items"];
@@ -263,7 +276,7 @@ static NSString *HexString(NSData *data)
 {
 	NSString *contents = [event objectForKey:@"contents"];
 	return crypto && ![[event objectForKey:@"described"] boolValue]
-		&& [contents isKindOfClass:[NSString class]] && [credentialDetector isCredential:contents];
+		&& [contents isKindOfClass:[NSString class]] && [classifier isCredentialText:contents];
 }
 
 // Puts the items' data in this machine's blob directory, sealed or as hard links to the blob store.
@@ -306,6 +319,8 @@ static NSString *HexString(NSData *data)
 	if ( !sealed )
 		return NO;
 	[event setObject:sealed forKey:@"enc"];
+	if ( ![event objectForKey:@"cid"] )
+		[event setObject:[classifier contentIdOfText:[event objectForKey:@"contents"]] forKey:@"cid"];
 	[event removeObjectForKey:@"contents"];
 
 	FlycutBlobStore *ownBlobs = [self blobsOfMachine:machineId];
@@ -387,6 +402,85 @@ static NSString *HexString(NSData *data)
 - (void)store:(FlycutStore *)store didDropClippings:(NSArray *)clippings
 {
 	[historyDB store:store didDropClippings:clippings];
+}
+
+- (void)store:(FlycutStore *)store didPurgeClippings:(NSArray *)clippings
+{
+	[historyDB store:store didPurgeClippings:clippings];
+	if ( applyingRemoteChanges )
+		return;
+	FlycutHistoryList list = [store persistenceListId];
+	NSMutableData *lines = [NSMutableData data];
+	NSMutableArray *texts = [NSMutableArray array];
+	for ( FlycutClipping *clipping in clippings ) {
+		[lines appendData:[self purgeLineForClipId:[clipping clipId] inList:list] ?: [NSData data]];
+		if ( ![clipping contentsDescribeItems] && [clipping contents] )
+			[texts addObject:[clipping contents]];
+	}
+	[self appendToOwnLog:lines];
+	[self rewriteOwnLog];
+	if ( [texts count] && didPurgeClippings )
+		didPurgeClippings(texts);
+}
+
+// A purge voids every put and del of the clipping as old as it, from any machine, so it is made later than
+// anything seen of it.
+-(NSData *) purgeLineForClipId:(NSString *)clipId inList:(FlycutHistoryList)list
+{
+	FlycutSyncState state = [historyDB syncStateForClipId:clipId inList:list];
+	int64_t at = [self nextLocalAtAfter:MAX(state.at, [[purges objectForKey:PurgeKey(list, clipId)] longLongValue])];
+	[historyDB setSyncState:(FlycutSyncState){ at, machineId, YES } forClipId:clipId inList:list];
+	[self notePurgeOfClipId:clipId inList:list at:at];
+	return [self lineForEvent:@{@"v": @1, @"op": @"purge", @"list": @(list), @"id": clipId, @"at": @(at), @"m": machineId}];
+}
+
+-(void) notePurgeOfClipId:(NSString *)clipId inList:(FlycutHistoryList)list at:(int64_t)at
+{
+	NSString *key = PurgeKey(list, clipId);
+	if ( at <= [[purges objectForKey:key] longLongValue] )
+		return;
+	[purges setObject:@(at) forKey:key];
+	[historyDB setPurgeAt:at forClipId:clipId inList:list];
+	ownLogNeedsRewrite = YES;
+}
+
+-(void) purgeEntries:(NSArray *)entries
+{
+	NSMutableSet *ids[2] = { [NSMutableSet set], [NSMutableSet set] };
+	NSMutableData *lines = [NSMutableData data];
+	[historyDB beginTransaction];
+	for ( NSDictionary *entry in entries ) {
+		int list = [[entry objectForKey:@"list"] intValue];
+		NSString *clipId = [entry objectForKey:@"id"];
+		if ( (list != FlycutHistoryListClippings && list != FlycutHistoryListFavorites) || ![clipId isKindOfClass:[NSString class]] || [clipId length] == 0 )
+			continue;
+		if ( [[self storeForList:list] indexOfClippingWithId:clipId] >= 0 )
+			[ids[list] addObject:clipId];
+		else
+			[lines appendData:[self purgeLineForClipId:clipId inList:list] ?: [NSData data]];
+	}
+	[historyDB commitTransaction];
+	[self appendToOwnLog:lines];
+	for ( FlycutHistoryList list = FlycutHistoryListClippings; list <= FlycutHistoryListFavorites; list++ )
+		if ( [ids[list] count] )
+			[[self storeForList:list] purgeClippingsWithIds:ids[list]];
+	if ( ownLogNeedsRewrite )
+		[self rewriteOwnLog];
+}
+
+-(void) classifyContentIds:(NSArray *)cids as:(NSString *)cls
+{
+	NSMutableData *lines = [NSMutableData data];
+	for ( NSString *cid in [NSOrderedSet orderedSetWithArray:cids] ) {
+		int64_t at = [self nextLocalAtAfter:0];
+		if ( ![classifier applyClass:cls toContentId:cid at:at machine:machineId] )
+			continue;
+		[lines appendData:[self lineForEvent:@{@"v": @1, @"op": @"class", @"cid": cid, @"cls": cls, @"at": @(at), @"m": machineId}] ?: [NSData data]];
+		ownLogNeedsRewrite = YES;
+	}
+	[self appendToOwnLog:lines];
+	if ( ownLogNeedsRewrite )
+		[self rewriteOwnLog];
 }
 
 - (void)storeDidClear:(FlycutStore *)store
@@ -540,21 +634,39 @@ static NSString *HexString(NSData *data)
 			[historyDB setMetaValue:nextPosition forKey:[self readPositionKeyForFile:name]];
 		[historyDB commitTransaction];
 	}
+	// Before the server mirror's next upload, so this machine never sends lines a purge voided, or credentials unsealed.
+	if ( ownLogNeedsRewrite )
+		[self rewriteOwnLog];
 	if ( changed && didApplyRemoteChanges )
 		didApplyRemoteChanges();
+	if ( [purgedTexts count] && didPurgeClippings ) {
+		NSArray *texts = [[purgedTexts copy] autorelease];
+		[purgedTexts removeAllObjects];
+		didPurgeClippings(texts);
+	}
 }
 
 -(FlycutEventOutcome) applyEvent:(NSDictionary *)event
 {
 	NSString *op = [event objectForKey:@"op"];
-	int listNumber = [[event objectForKey:@"list"] intValue];
-	if ( listNumber != FlycutHistoryListClippings && listNumber != FlycutHistoryListFavorites )
-		return FlycutEventIgnored;
-	FlycutHistoryList list = (FlycutHistoryList)listNumber;
 	int64_t at = [[event objectForKey:@"at"] longLongValue];
 	NSString *machine = [event objectForKey:@"m"];
 	if ( ![machine isKindOfClass:[NSString class]] || [machine isEqualToString:machineId] || [machine containsString:@"/"] || [machine hasPrefix:@"."] )
 		return FlycutEventIgnored;
+
+	// A class names a text, in no list in particular.
+	if ( [op isEqualToString:@"class"] ) {
+		NSString *cid = [self stringIn:event forKey:@"cid"], *cls = [self stringIn:event forKey:@"cls"];
+		if ( ![classifier applyClass:cls toContentId:cid at:at machine:machine] )
+			return FlycutEventIgnored;
+		ownLogNeedsRewrite = YES;
+		return FlycutEventApplied;
+	}
+
+	int listNumber = [[event objectForKey:@"list"] intValue];
+	if ( listNumber != FlycutHistoryListClippings && listNumber != FlycutHistoryListFavorites )
+		return FlycutEventIgnored;
+	FlycutHistoryList list = (FlycutHistoryList)listNumber;
 
 	if ( [op isEqualToString:@"clear"] ) {
 		[self applyPendingChanges];
@@ -563,6 +675,11 @@ static NSString *HexString(NSData *data)
 
 	NSString *clipId = [event objectForKey:@"id"];
 	if ( ![clipId isKindOfClass:[NSString class]] || [clipId length] == 0 )
+		return FlycutEventIgnored;
+	if ( [op isEqualToString:@"purge"] )
+		return [self applyPurgeOfClipId:clipId inList:list at:at by:machine];
+	// Voided by a purge, whoever wrote it.
+	if ( at <= [[purges objectForKey:PurgeKey(list, clipId)] longLongValue] )
 		return FlycutEventIgnored;
 	FlycutSyncState cleared = [self clearMarkerForList:list];
 	if ( !ChangeIsNewer(at, machine, cleared.at, cleared.machine) )
@@ -573,10 +690,13 @@ static NSString *HexString(NSData *data)
 
 	if ( [op isEqualToString:@"put"] ) {
 		NSString *contents = [event objectForKey:@"contents"];
-		if ( nil == contents && nil != [event objectForKey:@"enc"] )
+		BOOL sealed = nil == contents && nil != [event objectForKey:@"enc"];
+		if ( sealed )
 			contents = [crypto open:[event objectForKey:@"enc"]];
 		if ( ![contents isKindOfClass:[NSString class]] || [contents length] == 0 )
 			return FlycutEventIgnored;
+		if ( sealed && ![[event objectForKey:@"described"] boolValue] )
+			[classifier noteSealedText:contents];
 		BOOL missingData = NO;
 		NSArray *items = [self clippingItemsOfEvent:event fromMachine:machine missingData:&missingData];
 		if ( missingData && NowMilliseconds() - at < kMissingBlobWaitMilliseconds )
@@ -602,6 +722,25 @@ static NSString *HexString(NSData *data)
 		return FlycutEventApplied;
 	}
 	return FlycutEventIgnored;
+}
+
+// The clipping goes, here and in this machine's file, unless a change newer than the purge brought it back.
+-(FlycutEventOutcome) applyPurgeOfClipId:(NSString *)clipId inList:(FlycutHistoryList)list at:(int64_t)at by:(NSString *)machine
+{
+	if ( at <= [[purges objectForKey:PurgeKey(list, clipId)] longLongValue] )
+		return FlycutEventIgnored;
+	[self notePurgeOfClipId:clipId inList:list at:at];
+	FlycutSyncState state = [historyDB syncStateForClipId:clipId inList:list];
+	if ( state.at > at )
+		return FlycutEventApplied;
+	[historyDB setSyncState:(FlycutSyncState){ at, machine, YES } forClipId:clipId inList:list];
+	FlycutStore *store = [self storeForList:list];
+	int index = [store indexOfClippingWithId:clipId];
+	FlycutClipping *clipping = index >= 0 ? [store clippingAtPosition:index] : nil;
+	if ( clipping && ![clipping contentsDescribeItems] && [clipping contents] )
+		[purgedTexts addObject:[clipping contents]];
+	[pendingChanges[list] setObject:[NSNull null] forKey:clipId];
+	return FlycutEventApplied;
 }
 
 // Copies the items' data from the machine's blob directory into the blob store, opening sealed data.
@@ -689,42 +828,100 @@ static NSString *HexString(NSData *data)
 
 #pragma mark Sealing
 
-// Seals credentials this machine wrote in plain text, once per version of the credential rules, so they
-// disappear from the file (and from the server, which the file is mirrored to) rather than only from new lines.
--(void) sealCredentialsInOwnLogIfNeeded
+// Brings this machine's file in line with what is known now: lines a purge voided go (and the blobs only they
+// referred to, at once), credentials written in plain text are sealed, and lines of texts the user classified plain
+// are opened again. Lines that need no change are kept byte for byte; the file is only replaced when one did.
+// Runs at start and whenever a class or purge arrived, before the server mirror uploads the file.
+-(void) rewriteOwnLog
 {
-	if ( !crypto || !credentialDetector )
-		return;
-	NSString *doneKey = [NSString stringWithFormat:@"sync-sealed:%d:%@", [credentialDetector rulesVersion], folder];
-	if ( nil != [historyDB metaValueForKey:doneKey] )
-		return;
-
+	ownLogNeedsRewrite = NO;
 	NSData *data = [NSData dataWithContentsOfFile:[self ownLogPath]];
-	NSString *text = data ? [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] : nil;
+	if ( !data )
+		return;
+	NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
 	if ( !text ) {
-		[self setLastError:[NSString stringWithFormat:@"cannot read %@ to seal its credentials", [self ownLogPath]]];
+		[self setLastError:[NSString stringWithFormat:@"cannot read %@ to rewrite it", [self ownLogPath]]];
 		return;
 	}
 	NSMutableData *rewritten = [NSMutableData dataWithCapacity:[data length]];
-	NSUInteger sealedCount = 0;
+	NSUInteger dropped = 0, sealed = 0, opened = 0;
 	for ( NSString *line in [text componentsSeparatedByString:@"\n"] ) {
 		if ( [line length] == 0 )
 			continue;
 		NSMutableDictionary *event = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding]
 																	 options:NSJSONReadingMutableContainers error:nil];
-		if ( [event isKindOfClass:[NSMutableDictionary class]] && [[event objectForKey:@"op"] isEqual:@"put"] && [self sealContentsOfEvent:event] ) {
+		NSString *op = [event isKindOfClass:[NSMutableDictionary class]] ? [event objectForKey:@"op"] : nil;
+		if ( [op isEqual:@"put"] || [op isEqual:@"del"] ) {
+			NSString *key = PurgeKey([[event objectForKey:@"list"] intValue], [self stringIn:event forKey:@"id"]);
+			if ( [[event objectForKey:@"at"] longLongValue] <= [[purges objectForKey:key] longLongValue] ) {
+				dropped++;
+				continue;
+			}
+		}
+		if ( [op isEqual:@"put"] && [self sealContentsOfEvent:event] ) {
+			sealed++;
 			[rewritten appendData:[self lineForEvent:event]];
-			sealedCount++;
+			continue;
+		}
+		if ( [op isEqual:@"put"] && [self openContentsOfEvent:event] ) {
+			opened++;
+			[rewritten appendData:[self lineForEvent:event]];
 			continue;
 		}
 		[rewritten appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
 		[rewritten appendBytes:"\n" length:1];
 	}
-	if ( sealedCount > 0 && ![self replaceOwnLogWith:rewritten] )
+	if ( dropped + sealed + opened == 0 )
 		return;
-	[historyDB setMetaValue:[NSString stringWithFormat:@"%lu", (unsigned long)sealedCount] forKey:doneKey];
-	if ( sealedCount > 0 )
-		NSLog(@"Flycut sync: sealed %lu credential clipping(s) in %@", (unsigned long)sealedCount, [self ownLogPath]);
+	if ( ![self replaceOwnLogWith:rewritten] )
+		return;
+	NSLog(@"Flycut sync: rewrote %@: %lu purged line(s) dropped, %lu sealed, %lu opened", [self ownLogPath],
+		  (unsigned long)dropped, (unsigned long)sealed, (unsigned long)opened);
+	if ( dropped ) {
+		NSMutableSet *gone = [NSMutableSet setWithSet:[FlycutFolderSync blobAddressesInLog:data]];
+		[gone minusSet:[FlycutFolderSync blobAddressesInLog:rewritten]];
+		if ( [gone count] )
+			[[self blobsOfMachine:machineId] removeAddresses:gone alsoFromDirectories:@[]];
+	}
+}
+
+// A sealed line of a text the user classified plain gets its contents and data back in the open. Returns whether it did.
+-(BOOL) openContentsOfEvent:(NSMutableDictionary *)event
+{
+	NSString *enc = [self stringIn:event forKey:@"enc"];
+	if ( !crypto || !enc || [[event objectForKey:@"described"] boolValue] )
+		return NO;
+	NSString *contents = [crypto open:enc];
+	if ( !contents || ![[classifier classOfContentId:[classifier contentIdOfText:contents]] isEqualToString:FlycutCredentialClassPlain] )
+		return NO;
+	FlycutBlobStore *ownBlobs = [self blobsOfMachine:machineId];
+	NSMutableArray *openedItems = [NSMutableArray array];
+	for ( NSArray *item in [event objectForKey:@"items"] ) {
+		NSMutableArray *openedItem = [NSMutableArray array];
+		for ( NSDictionary *representation in item ) {
+			if ( ![[representation objectForKey:@"s"] boolValue] ) {
+				[openedItem addObject:representation];
+				continue;
+			}
+			NSData *sealedData = [ownBlobs dataAtAddress:[representation objectForKey:@"b"]];
+			NSData *plain = sealedData ? [crypto openData:sealedData] : nil;
+			NSString *address = plain ? [ownBlobs storeData:plain] : nil;
+			if ( !address )
+				continue;
+			NSMutableDictionary *openedRepresentation = [[representation mutableCopy] autorelease];
+			[openedRepresentation setObject:address forKey:@"b"];
+			[openedRepresentation removeObjectForKey:@"s"];
+			[openedItem addObject:openedRepresentation];
+		}
+		if ( [openedItem count] )
+			[openedItems addObject:openedItem];
+	}
+	if ( [event objectForKey:@"items"] )
+		[event setObject:openedItems forKey:@"items"];
+	[event removeObjectForKey:@"enc"];
+	[event setObject:contents forKey:@"contents"];
+	[event setObject:[classifier contentIdOfText:contents] forKey:@"cid"];
+	return YES;
 }
 
 // Written beside the file and renamed over it, so readers see the old or the new one.
@@ -762,8 +959,11 @@ static NSString *HexString(NSData *data)
 		if ( ![event isKindOfClass:[NSDictionary class]] )
 			continue;
 		eventCount++;
-		NSString *key = [[event objectForKey:@"op"] isEqualToString:@"clear"]
-			? [NSString stringWithFormat:@"clear/%@", [event objectForKey:@"list"]]
+		// Purges are tombstones and stay; a class is kept once per text.
+		NSString *op = [event objectForKey:@"op"];
+		NSString *key = [op isEqualToString:@"clear"] ? [NSString stringWithFormat:@"clear/%@", [event objectForKey:@"list"]]
+			: [op isEqualToString:@"purge"] ? [NSString stringWithFormat:@"purge/%@/%@", [event objectForKey:@"list"], [event objectForKey:@"id"]]
+			: [op isEqualToString:@"class"] ? [NSString stringWithFormat:@"class/%@", [event objectForKey:@"cid"]]
 			: [NSString stringWithFormat:@"%@/%@", [event objectForKey:@"list"], [event objectForKey:@"id"]];
 		if ( ![latest objectForKey:key] )
 			[order addObject:key];
@@ -776,7 +976,8 @@ static NSString *HexString(NSData *data)
 	for ( NSString *key in order ) {
 		NSDictionary *entry = [latest objectForKey:key];
 		NSDictionary *event = [entry objectForKey:@"event"];
-		if ( ![[event objectForKey:@"op"] isEqualToString:@"clear"] ) {
+		NSString *op = [event objectForKey:@"op"];
+		if ( [op isEqualToString:@"put"] || [op isEqualToString:@"del"] ) {
 			NSDictionary *clear = [[latest objectForKey:[NSString stringWithFormat:@"clear/%@", [event objectForKey:@"list"]]] objectForKey:@"event"];
 			if ( clear && !ChangeIsNewer([[event objectForKey:@"at"] longLongValue], [event objectForKey:@"m"],
 										  [[clear objectForKey:@"at"] longLongValue], [clear objectForKey:@"m"]) )
@@ -814,7 +1015,10 @@ static NSString *HexString(NSData *data)
 	[favoritesStore release];
 	[otherMachines release];
 	[crypto release];
-	[credentialDetector release];
+	[classifier release];
+	[purges release];
+	[purgedTexts release];
+	[didPurgeClippings release];
 	[blobStore release];
 	[pendingChanges[FlycutHistoryListClippings] release];
 	[pendingChanges[FlycutHistoryListFavorites] release];

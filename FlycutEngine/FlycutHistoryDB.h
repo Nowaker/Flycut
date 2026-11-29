@@ -37,4 +37,15 @@ typedef struct {
 -(void) commitTransaction;
 -(void) setMetaValue:(NSString *)value forKey:(NSString *)key;
 
+// Content id -> {"cls": "credential" or "plain", "at", "m"}: the newest classification of each text.
+-(NSDictionary *) credentialClasses;
+-(void) setCredentialClass:(NSString *)cls at:(int64_t)at machine:(NSString *)machine forContentId:(NSString *)cid;
+// Content id -> rule id, for every text the credential rules ever took for a credential.
+-(NSDictionary *) rememberedCredentials;
+-(void) rememberCredentialRule:(NSString *)rule forContentId:(NSString *)cid;
+// "<list>/<clip id>" -> the newest purge's at. A purge only ever moves later.
+-(NSDictionary *) purges;
+-(int64_t) purgeAtForClipId:(NSString *)clipId inList:(FlycutHistoryList)list;
+-(void) setPurgeAt:(int64_t)at forClipId:(NSString *)clipId inList:(FlycutHistoryList)list;
+
 @end
