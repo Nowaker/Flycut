@@ -1,0 +1,82 @@
+{
+  "comment": "cid = lowercase hex HMAC-SHA256(macKey, \"flycut-cid-v1\" || UTF-8(trim(text))); macHalf is the MAC half of FlycutSyncCrypto's key derivation from token; trim removes leading and trailing Unicode White_Space. Regenerate with: go test -run TestCIDVectors -update-cid-vectors",
+  "token": "flycut-cid-vectors-token-0123456789",
+  "macHalf": "9df920a72cf2c5ca831533f00b1de9e879c8769c7990ededf49d0c5027d2953c",
+  "cases": [
+    {
+      "text": "hello",
+      "trimmed": "hello",
+      "cid": "d05c4af5bfc0d1162a05a42a31f1802f109b5d12d1538911000062223889fe0e"
+    },
+    {
+      "text": "  hello  ",
+      "trimmed": "hello",
+      "cid": "d05c4af5bfc0d1162a05a42a31f1802f109b5d12d1538911000062223889fe0e"
+    },
+    {
+      "text": "\t\n\u000b\f\rhello\r\n",
+      "trimmed": "hello",
+      "cid": "d05c4af5bfc0d1162a05a42a31f1802f109b5d12d1538911000062223889fe0e"
+    },
+    {
+      "text": "  hello           ",
+      "trimmed": "hello",
+      "cid": "d05c4af5bfc0d1162a05a42a31f1802f109b5d12d1538911000062223889fe0e"
+    },
+    {
+      "text": "\u2028\u2029  　hello　",
+      "trimmed": "hello",
+      "cid": "d05c4af5bfc0d1162a05a42a31f1802f109b5d12d1538911000062223889fe0e"
+    },
+    {
+      "text": "​hello​",
+      "trimmed": "​hello​",
+      "cid": "c044a99cba8b920540a60782de6401d6dfbd7fb6866d4d730b354aefb1666f28"
+    },
+    {
+      "text": "﻿hello",
+      "trimmed": "﻿hello",
+      "cid": "235d5a0f6c28410e6fd7f80082e725fb9806a029be6a7edad81a631babd8764e"
+    },
+    {
+      "text": "᠎hello",
+      "trimmed": "᠎hello",
+      "cid": "d971ad513f166c0480ef103e173bf7dc3e6d732fe46942aa19eca51b5efc3a06"
+    },
+    {
+      "text": "\u001chello",
+      "trimmed": "\u001chello",
+      "cid": "8f00cdcd1820cd8ca4ca4231a0e2c854141f9b074b8b31451405d5f1f2321294"
+    },
+    {
+      "text": "multi\nline\n  inner  space ",
+      "trimmed": "multi\nline\n  inner  space",
+      "cid": "a426fdf88403d0aa7a9469116fa9f3f5ad09fd12aa8fb5511fbf5fa078b70763"
+    },
+    {
+      "text": "",
+      "trimmed": "",
+      "cid": "415d55cccf7a0bf84ab098a68af54d41345217ecff4ff0e9a38c6b09ed6aef0b"
+    },
+    {
+      "text": " \t\n　 ",
+      "trimmed": "",
+      "cid": "415d55cccf7a0bf84ab098a68af54d41345217ecff4ff0e9a38c6b09ed6aef0b"
+    },
+    {
+      "text": "Zażółć gęślą jaźń",
+      "trimmed": "Zażółć gęślą jaźń",
+      "cid": "8cc0c4633d9d66580f88eeba24256cb849caa8ea18b5e6106b5e37c6827d0f39"
+    },
+    {
+      "text": " 🔑 key 🔑 ",
+      "trimmed": "🔑 key 🔑",
+      "cid": "368ca470b189d97e1c0378fb68ae095b7435058f7748c31cdd9f8c644c6bcfaf"
+    },
+    {
+      "text": "correct horse battery staple",
+      "trimmed": "correct horse battery staple",
+      "cid": "547aa7c273dfc7bb80eab36bd03ffedfe694946739a9850fc02bd9aa27d3b9a8"
+    }
+  ]
+}
