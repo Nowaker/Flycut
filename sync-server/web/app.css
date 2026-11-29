@@ -45,6 +45,28 @@ details { margin-top: 14px; }
 .formats { list-style: none; padding-left: 0; }
 .formats li { margin: 2px 0; }
 .placeholder, .hint { color: var(--muted); }
+button.danger { color: var(--red); border-color: var(--red); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+#detail .actions.manage { margin-top: 18px; }
+#menu { position: fixed; z-index: 10; list-style: none; margin: 0; padding: 4px 0; min-width: 180px; background: Canvas; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); }
+#menu button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 5px 14px; }
+#menu button:hover, #menu button:focus { background: var(--selected); outline: none; }
+#manage { width: min(560px, 92vw); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; background: Canvas; color: CanvasText; }
+#manage::backdrop { background: rgba(0, 0, 0, 0.35); }
+#manage h2 { font-size: 16px; margin: 0 0 10px; }
+#manage form { margin: 0; }
+#manage .also { display: flex; justify-content: space-between; margin-top: 12px; font-weight: 600; }
+#manage .choices { list-style: none; padding: 0; margin: 6px 0 0; max-height: 45vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
+#manage .choices li { border-bottom: 1px solid var(--line); }
+#manage .choices li:last-child { border-bottom: 0; }
+#manage .choices label { display: flex; gap: 10px; align-items: flex-start; padding: 6px 10px; cursor: pointer; }
+#manage .choice { display: flex; flex-direction: column; min-width: 0; }
+#manage .choice .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 12px/1.45 ui-monospace, Menlo, monospace; }
+#manage .choice .label.credential { color: var(--red); }
+#manage .choice .label.summary { white-space: normal; font: inherit; }
+#manage .choice .note { color: var(--muted); font-size: 12px; }
+#manage .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .error { color: var(--red); }
 body.login { display: block; }
 body.login main { display: block; max-width: 380px; margin: 12vh auto; padding: 0 16px; }

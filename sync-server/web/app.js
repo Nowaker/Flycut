@@ -1,6 +1,8 @@
 // Flycut web history. Data goes into the page only as text (textContent), never as HTML. A credential's
 // text is never in the page until Reveal is clicked; Hide takes it out again, and Copy without showing it
-// fetches it straight to the clipboard.
+// fetches it straight to the clipboard. Mark as credential, Not a credential and Remove everywhere open one
+// dialog that also offers the related entries (equal copies, texts containing this one); the server leaves
+// the text of credential variants out of that answer.
 "use strict";
 
 const state = { list: 0, query: "", machine: "", offset: 0, clippings: [], selected: null, version: "", matched: 0 };
@@ -65,6 +67,11 @@ function row(c) {
 		element("span", { class: "title", text: title }),
 		element("span", { class: "subtitle", text: subtitle(c) }));
 	li.addEventListener("click", () => select(c));
+	li.addEventListener("contextmenu", (event) => {
+		event.preventDefault();
+		select(c).catch(showError);
+		showMenu(c, event.clientX, event.clientY);
+	});
 	c.node = li;
 	return li;
 }
@@ -189,6 +196,142 @@ function credentialBody(c) {
 	return [element("div", { class: "actions" }, reveal, copy), body];
 }
 
+// The actions a clipping offers, in the detail pane and its row's context menu.
+function manageActions(c) {
+	const actions = [];
+	if (!c.described) {
+		actions.push(c.credential
+			? { label: "Not a credential", run: () => openManage(c, "plain") }
+			: { label: "Mark as credential", run: () => openManage(c, "credential") });
+	}
+	actions.push({ label: "Remove everywhere…", run: () => openManage(c, "remove"), danger: true });
+	return actions;
+}
+
+function showMenu(c, x, y) {
+	const menu = $("menu");
+	menu.replaceChildren(...manageActions(c).map((a) => element("li", { role: "none" },
+		element("button", { type: "button", role: "menuitem", class: a.danger ? "danger" : "", text: a.label,
+			onclick: () => { hideMenu(); a.run(); } }))));
+	menu.hidden = false;
+	menu.style.left = `${Math.min(x, innerWidth - menu.offsetWidth - 8)}px`;
+	menu.style.top = `${Math.min(y, innerHeight - menu.offsetHeight - 8)}px`;
+	menu.querySelector("button").focus();
+}
+
+function hideMenu() {
+	$("menu").hidden = true;
+}
+
+function shortText(text) {
+	const line = text.split(/\r?\n/)[0];
+	const short = line.length > 120 ? `${line.slice(0, 120)}…` : line;
+	return line === text ? short : `${short} …`;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const day = (ts) => ts ? new Date(ts * 1000).toLocaleString() : "an unknown time";
+const between = (first, last) => first === last ? `on ${day(first)}` : `between ${day(first)} and ${day(last)}`;
+
+// The dialog behind Mark as credential, Not a credential and Remove everywhere. Reclassifying covers the
+// clipping and every equal copy at once (they share the content id); removing covers the clipping only. Both
+// then offer, pre-selected, what else to include: for removal the equal copies (one choice), and for both
+// every text containing this one.
+async function openManage(c, mode) {
+	const dialog = $("manage");
+	const titles = { credential: "Mark as credential", plain: "Not a credential", remove: "Remove everywhere" };
+	const body = element("div", { class: "body" }, element("p", { class: "hint", text: "Looking for related entries…" }));
+	const apply = element("button", { type: "submit", class: mode === "remove" ? "danger" : "primary", text: "Apply", disabled: "" });
+	const cancel = element("button", { type: "button", text: "Cancel", onclick: () => dialog.close() });
+	dialog.replaceChildren(element("form", { method: "dialog" },
+		element("h2", { id: "manage-title", text: titles[mode] }), body, element("div", { class: "buttons" }, cancel, apply)));
+	dialog.showModal();
+
+	let related;
+	try {
+		related = await (await post("api/related", { list: c.list, id: c.id })).json();
+	} catch (error) {
+		if (error.message === "signed out") return;
+		body.replaceChildren(element("p", { class: "error", text: `Cannot look for related entries: ${error.message}` }));
+		return;
+	}
+	const choices = [];
+	const equal = related.equal;
+	if (mode === "remove" && equal.count > 0) {
+		choices.push({ label: `${plural(equal.count, "more equal entry", "more equal entries")} ${between(equal.first, equal.last)}`,
+			clippings: equal.clippings.map((e) => ({ list: e.list, id: e.id })), cids: [], summary: true });
+	}
+	// Reclassifying offers only the variants it would change.
+	for (const g of related.containing.filter((g) => mode === "remove" || g.credential !== (mode === "credential"))) {
+		choices.push({
+			label: g.credential || g.text === undefined ? `•••••••• credential, ${g.length} characters` : shortText(g.text),
+			note: `contains this text · ${plural(g.count, "entry", "entries")} ${between(g.first, g.last)}`,
+			credential: g.credential, clippings: g.clippings, cids: [g.cid],
+		});
+	}
+
+	const intro = {
+		credential: `This text${equal.count ? ` and its ${plural(equal.count, "equal entry", "equal entries")}` : ""} will be masked as a credential on every machine.`,
+		plain: `This text${equal.count ? ` and its ${plural(equal.count, "equal entry", "equal entries")}` : ""} will no longer be treated as a credential on every machine.`,
+		remove: "This clipping will be removed from every machine and from the server. This can't be undone.",
+	}[mode];
+	const parts = [element("p", { text: intro })];
+	const boxes = choices.map((choice) => {
+		const box = element("input", { type: "checkbox" });
+		box.checked = true;
+		return box;
+	});
+	if (choices.length) {
+		const toggle = element("button", { type: "button", class: "link" });
+		const updateToggle = () => { toggle.textContent = boxes.every((b) => b.checked) ? "Select none" : "Select all"; };
+		toggle.addEventListener("click", () => {
+			const check = !boxes.every((b) => b.checked);
+			for (const b of boxes) b.checked = check;
+			updateToggle();
+		});
+		const list = element("ul", { class: "choices" }, ...choices.map((choice, i) => {
+			boxes[i].addEventListener("change", updateToggle);
+			return element("li", {}, element("label", {}, boxes[i],
+				element("span", { class: "choice" },
+					element("span", { class: ["label", choice.credential ? "credential" : "", choice.summary ? "summary" : ""].join(" ").trim(), text: choice.label }),
+					choice.note ? element("span", { class: "note", text: choice.note }) : null)));
+		}));
+		updateToggle();
+		parts.push(element("div", { class: "also" }, element("span", { text: mode === "remove" ? "Also remove:" : "Also include:" }), toggle), list);
+		if (related.containing.length >= 200) parts.push(element("p", { class: "hint", text: "Showing the 200 newest texts containing this one." }));
+	} else {
+		parts.push(element("p", { class: "hint", text: "No other entries are related to it." }));
+	}
+	body.replaceChildren(...parts);
+	apply.removeAttribute("disabled");
+	apply.focus();
+
+	apply.addEventListener("click", async (event) => {
+		event.preventDefault();
+		const picked = choices.filter((_, i) => boxes[i].checked);
+		apply.setAttribute("disabled", "");
+		cancel.setAttribute("disabled", "");
+		apply.textContent = "Applying…";
+		try {
+			if (mode === "remove") {
+				await post("api/purge", { clippings: [{ list: c.list, id: c.id }, ...picked.flatMap((p) => p.clippings)] });
+			} else {
+				await post("api/classify", { cids: [related.target.cid, ...picked.flatMap((p) => p.cids)], cls: mode });
+			}
+		} catch (error) {
+			apply.textContent = "Apply";
+			apply.removeAttribute("disabled");
+			cancel.removeAttribute("disabled");
+			if (error.message !== "signed out") body.prepend(element("p", { class: "error", text: `Something went wrong: ${error.message}` }));
+			return;
+		}
+		dialog.close();
+		await load();
+		const again = state.clippings.find((x) => x.id === c.id);
+		if (again) await select(again);
+	});
+}
+
 function renderDetail(c, detail) {
 	const header = element("div", { class: "meta" },
 		element("span", { text: subtitle(c) }), element("code", { text: detail.type || "" }));
@@ -203,6 +346,8 @@ function renderDetail(c, detail) {
 		parts.push(element("pre", { class: c.described ? "text described" : "text", text: detail.text }));
 	}
 	parts.push(formatsSection(c, detail.formats));
+	parts.push(element("div", { class: "actions manage" }, ...manageActions(c).map((a) =>
+		element("button", { type: "button", class: a.danger ? "danger" : "", text: a.label, onclick: a.run }))));
 	$("detail").replaceChildren(...parts.filter(Boolean));
 }
 
@@ -232,7 +377,14 @@ for (const button of document.querySelectorAll("#lists button")) {
 		load().catch(showError);
 	});
 }
+document.addEventListener("click", (event) => { if (!$("menu").contains(event.target)) hideMenu(); });
+window.addEventListener("blur", hideMenu);
 document.addEventListener("keydown", (event) => {
+	if ($("manage").open) return;
+	if (!$("menu").hidden) {
+		if (event.key === "Escape") hideMenu();
+		return;
+	}
 	if (event.key === "/" && document.activeElement !== $("search")) {
 		event.preventDefault();
 		$("search").focus();
@@ -247,7 +399,7 @@ document.addEventListener("keydown", (event) => {
 
 // New copies show up without a reload: the first page is fetched again when the logs changed.
 async function refresh() {
-	if (document.hidden || state.offset > 200) return;
+	if (document.hidden || state.offset > 200 || $("manage").open) return;
 	const data = await (await api(query().replace(/offset=\d+/, "offset=0"))).json();
 	if (data.version !== state.version) await load();
 }

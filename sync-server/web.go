@@ -2,9 +2,12 @@ package main
 
 // The web history: every machine's history merged the way the clients merge it, browsable at /web/.
 //
-// Credentials stay masked. The list and detail answers never carry a sealed clipping's text, and
-// searching doesn't look inside it, so the page holds no secret until someone clicks Reveal, which
-// asks for that one clipping with POST /web/api/reveal. Signing in is in webauth.go.
+// Credentials stay masked. The list and detail answers never carry a credential's text, and searching
+// doesn't look inside it, so the page holds no secret until someone clicks Reveal, which asks for that
+// one clipping with POST /web/api/reveal. A clipping is a credential when its text was classified so
+// ("class" events, by content id: cid.go), or, without a classification, when its machine sealed it.
+// Purged clippings are gone like deleted ones. Signing in is in webauth.go; the actions that write
+// events (classify, purge) and the related entries are in manage.go.
 
 import (
 	"bufio"
@@ -46,6 +49,8 @@ type logEvent struct {
 	Ts        int64              `json:"ts"`
 	Items     [][]representation `json:"items"`
 	Described bool               `json:"described"`
+	Cls       string             `json:"cls"`
+	CID       string             `json:"cid"`
 }
 
 // A clipping as the newest event about it left it. Sealed clippings have Enc and no Contents.
@@ -57,15 +62,33 @@ type webClipping struct {
 	Described                             bool
 	Items                                 [][]representation
 	length                                int
+	text, trimmed                         string          // opened if sealed; trimmed of White_Space
+	cid, cls                              string          // a text clipping's content id and its classification, if any
 	event                                 json.RawMessage // the put event as stored in its log
 }
 
-func (c *webClipping) credential() bool { return c.Enc != "" }
+func (c *webClipping) sealed() bool { return c.Enc != "" }
+
+// A classification wins; without one, the machine's own detector decided when it sealed the clipping.
+func (c *webClipping) credential() bool {
+	if c.cls != "" {
+		return c.cls == classCredential
+	}
+	return c.sealed()
+}
+
+const (
+	classCredential = "credential"
+	classPlain      = "plain"
+)
 
 type webIndex struct {
 	signature string
 	lists     [2][]*webClipping
 	byKey     map[string]*webClipping
+	byCID     map[string][]*webClipping
+	classes   map[string]string
+	sealer    *sealer
 }
 
 func clipKey(list int, id string) string { return strconv.Itoa(list) + "/" + id }
@@ -100,16 +123,24 @@ func (s *server) logSignature() (string, []string, error) {
 	return signature.String(), logs, nil
 }
 
-// buildIndex merges the logs: per clipping the event with the greatest (at, m) wins and a clear removes what
-// was last changed before it. Equal clippings are all kept: clients hide duplicates for display, but each copy
-// is its own clipping, with its own id, machine and time.
-func buildIndex(logs []string, open func(string) (string, error)) (*webIndex, error) {
+// buildIndex merges the logs: per clipping the event with the greatest (at, m) wins, a del leaves it removed,
+// a purge removes every change made at or before it (a tombstone, as the scrub in manage.go treats it), and a
+// clear removes what was last changed before it. Per content id the newest class event
+// wins. Equal clippings are all kept: clients hide duplicates for display, but each copy is its own clipping,
+// with its own id, machine and time.
+func buildIndex(logs []string, s *sealer) (*webIndex, error) {
 	type state struct {
 		at      int64
 		machine string
 		clip    *webClipping
 	}
+	type class struct {
+		at           int64
+		machine, cls string
+	}
 	states := map[string]*state{}
+	purges := map[string]int64{}
+	classes := map[string]class{}
 	clears := [2]struct {
 		at      int64
 		machine string
@@ -123,7 +154,18 @@ func buildIndex(logs []string, open func(string) (string, error)) (*webIndex, er
 		scanner.Buffer(make([]byte, 1<<20), maxBody)
 		for scanner.Scan() {
 			var e logEvent
-			if json.Unmarshal(scanner.Bytes(), &e) != nil || e.V != 1 || (e.List != 0 && e.List != 1) {
+			if json.Unmarshal(scanner.Bytes(), &e) != nil || e.V != 1 {
+				continue
+			}
+			if e.Op == "class" {
+				old, known := classes[e.CID]
+				if cidName.MatchString(e.CID) && (e.Cls == classCredential || e.Cls == classPlain) &&
+					(!known || newer(e.At, e.M, old.at, old.machine)) {
+					classes[e.CID] = class{e.At, e.M, e.Cls}
+				}
+				continue
+			}
+			if e.List != 0 && e.List != 1 {
 				continue
 			}
 			if e.Op == "clear" {
@@ -132,10 +174,16 @@ func buildIndex(logs []string, open func(string) (string, error)) (*webIndex, er
 				}
 				continue
 			}
+			key := clipKey(e.List, e.ID)
+			if e.Op == "purge" && e.ID != "" {
+				if at, known := purges[key]; !known || e.At > at {
+					purges[key] = e.At
+				}
+				continue
+			}
 			if e.ID == "" || (e.Op != "put" && e.Op != "del") {
 				continue
 			}
-			key := clipKey(e.List, e.ID)
 			if old := states[key]; old != nil && !newer(e.At, e.M, old.at, old.machine) {
 				continue
 			}
@@ -157,10 +205,16 @@ func buildIndex(logs []string, open func(string) (string, error)) (*webIndex, er
 		}
 	}
 
-	index := &webIndex{byKey: map[string]*webClipping{}}
-	for _, st := range states {
+	index := &webIndex{byKey: map[string]*webClipping{}, byCID: map[string][]*webClipping{}, classes: map[string]string{}, sealer: s}
+	for cid, c := range classes {
+		index.classes[cid] = c.cls
+	}
+	for key, st := range states {
 		c := st.clip
 		if c == nil || !newer(st.at, st.machine, clears[c.List].at, clears[c.List].machine) {
+			continue
+		}
+		if at, purged := purges[key]; purged && st.at <= at {
 			continue
 		}
 		index.lists[c.List] = append(index.lists[c.List], c)
@@ -175,15 +229,21 @@ func buildIndex(logs []string, open func(string) (string, error)) (*webIndex, er
 		})
 		kept := clips[:0]
 		for _, c := range clips {
-			text := c.Contents
-			if c.credential() {
-				opened, err := open(c.Enc)
+			c.text = c.Contents
+			if c.sealed() {
+				opened, err := s.open(c.Enc)
 				if err != nil {
 					continue // sealed with another token: no client can read it either
 				}
-				text = opened
+				c.text = opened
 			}
-			c.length = utf8.RuneCountInString(text)
+			c.length = utf8.RuneCountInString(c.text)
+			c.trimmed = trimWhiteSpace(c.text)
+			if !c.Described {
+				c.cid = s.cid(c.text)
+				c.cls = index.classes[c.cid]
+				index.byCID[c.cid] = append(index.byCID[c.cid], c)
+			}
 			kept = append(kept, c)
 			index.byKey[clipKey(c.List, c.ID)] = c
 		}
@@ -222,7 +282,7 @@ func (a *webApp) currentIndex() (*webIndex, error) {
 	if a.index != nil && a.index.signature == signature {
 		return a.index, nil
 	}
-	index, err := buildIndex(logs, a.sealer.open)
+	index, err := buildIndex(logs, a.sealer)
 	if err != nil {
 		return nil, err
 	}
@@ -295,6 +355,12 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		a.serveReveal(w, r)
 	case "/web/api/reveal-blob":
 		a.serveRevealBlob(w, r)
+	case "/web/api/related":
+		a.serveWebRelated(w, r)
+	case "/web/api/classify":
+		a.serveClassify(w, r)
+	case "/web/api/purge":
+		a.servePurge(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -323,6 +389,7 @@ type webListItem struct {
 	Title       string `json:"title"`
 	Length      int    `json:"length"`
 	Credential  bool   `json:"credential,omitempty"`
+	CID         string `json:"cid,omitempty"`
 	Described   bool   `json:"described,omitempty"`
 	HasImage    bool   `json:"hasImage,omitempty"`
 	FormatCount int    `json:"formats,omitempty"`
@@ -353,17 +420,22 @@ var rasterTypes = map[string]string{
 
 func listItem(c *webClipping) webListItem {
 	item := webListItem{ID: c.ID, List: c.List, Machine: c.Machine, App: c.App, Ts: c.Ts, Length: c.length,
-		Credential: c.credential(), Described: c.Described}
+		Credential: c.credential(), CID: c.cid, Described: c.Described}
 	if !c.credential() {
-		item.Title = titleOf(c.Contents)
+		item.Title = titleOf(c.text)
 	}
 	for _, it := range c.Items {
 		item.FormatCount += len(it)
 		for _, r := range it {
-			item.HasImage = item.HasImage || (isImageType(r.T) && !r.S)
+			item.HasImage = item.HasImage || c.showsImage(r)
 		}
 	}
 	return item
+}
+
+// Whether the page may show a representation inline: an image, neither sealed nor of a credential.
+func (c *webClipping) showsImage(r representation) bool {
+	return isImageType(r.T) && !r.S && !c.credential()
 }
 
 func (c *webClipping) matches(words []string, machine string) bool {
@@ -373,10 +445,10 @@ func (c *webClipping) matches(words []string, machine string) bool {
 	if len(words) == 0 {
 		return true
 	}
-	// A sealed clipping's text isn't searched: matches would tell its text to whoever can search.
+	// A credential's text isn't searched: matches would tell its text to whoever can search.
 	haystack := strings.ToLower(c.App + "\n" + c.Machine)
 	if !c.credential() {
-		haystack += "\n" + strings.ToLower(c.Contents)
+		haystack += "\n" + strings.ToLower(c.text)
 	}
 	for _, w := range words {
 		if !strings.Contains(haystack, w) {
@@ -447,13 +519,13 @@ func (a *webApp) serveClipping(w http.ResponseWriter, r *http.Request) {
 	for _, it := range c.Items {
 		item := []webFormat{}
 		for _, r := range it {
-			item = append(item, webFormat{T: r.T, N: r.N, Sealed: r.S, Image: isImageType(r.T) && !r.S})
+			item = append(item, webFormat{T: r.T, N: r.N, Sealed: r.S || c.credential(), Image: c.showsImage(r)})
 		}
 		formats = append(formats, item)
 	}
 	detail := map[string]any{"clipping": listItem(c), "type": c.Type, "formats": formats}
 	if !c.credential() {
-		detail["text"] = c.Contents
+		detail["text"] = c.text
 	}
 	writeJSON(w, detail)
 }
@@ -501,7 +573,7 @@ func (a *webApp) serveBlob(w http.ResponseWriter, r *http.Request) {
 	if rep == nil {
 		return
 	}
-	if rep.S {
+	if rep.S || c.credential() {
 		http.Error(w, "sealed: reveal it", http.StatusForbidden)
 		return
 	}
@@ -531,7 +603,7 @@ func (a *webApp) revealTarget(w http.ResponseWriter, r *http.Request) (*webClipp
 		return nil, nil
 	}
 	c := a.lookup(w, body.List, body.ID)
-	if c != nil && !c.credential() {
+	if c != nil && !c.credential() && !c.sealed() {
 		http.Error(w, "not sealed", http.StatusBadRequest)
 		return nil, nil
 	}
@@ -550,13 +622,8 @@ func (a *webApp) serveReveal(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	text, err := a.sealer.open(c.Enc)
-	if err != nil {
-		http.Error(w, "cannot open it", http.StatusInternalServerError)
-		return
-	}
 	log.Printf("web: revealed clipping %s (list %d, from %s) to %s", c.ID, c.List, c.Machine, remoteOf(r))
-	writeJSON(w, map[string]string{"text": text})
+	writeJSON(w, map[string]string{"text": c.text})
 }
 
 func (a *webApp) serveRevealBlob(w http.ResponseWriter, r *http.Request) {

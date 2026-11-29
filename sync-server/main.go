@@ -1,8 +1,9 @@
 // flycut-sync-server keeps Flycut clipboard history logs for a user's machines.
 //
 // It stores exactly what the folder sync stores in a shared folder: one append-only
-// <machine>.jsonl per machine, each line one JSON event. The server never interprets
-// events beyond checking that each line is a JSON object; merging happens in the clients.
+// <machine>.jsonl per machine, each line one JSON event. Merging happens in the clients; the
+// server only checks that each line is a JSON object, and scrubs purged clippings from every
+// log when a purge arrives (manage.go).
 //
 //	GET  /v1/logs                    [{"machine":"m4max-1a2b3c4d","size":1234}, ...]
 //	GET  /v1/logs/<machine>?from=N   the log's bytes from offset N; X-Log-Size has the full size
@@ -10,6 +11,7 @@
 //	PUT  /v1/logs/<machine>          replace the log (after a client compacts it)
 //	/v1/blobs/<machine>/...          pasteboard data the logs refer to (blobs.go)
 //	GET  /v1/archive/search?q=...    search the merged history of every machine (archive.go)
+//	POST /v1/archive/related         a clipping's equal copies and the texts containing it (manage.go)
 //	/v1/web/...                      web history sign-in settings (webauth.go)
 //	/web/                            the web history, for a browser (web.go)
 //
@@ -226,6 +228,7 @@ func (s *server) append(w http.ResponseWriter, r *http.Request, machine string) 
 		http.Error(w, "cannot write log", http.StatusInternalServerError)
 		return
 	}
+	s.scrubPurged(machine, purgesIn(body))
 	w.Header().Set("X-Log-Size", strconv.FormatInt(size+int64(len(body)), 10))
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -237,21 +240,12 @@ func (s *server) replace(w http.ResponseWriter, r *http.Request, machine string)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tmp, err := os.CreateTemp(s.dir, "."+machine+".*.tmp")
-	if err != nil {
-		http.Error(w, "cannot write log", http.StatusInternalServerError)
-		return
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(body); err != nil || tmp.Sync() != nil || tmp.Close() != nil {
-		http.Error(w, "cannot write log", http.StatusInternalServerError)
-		return
-	}
-	if err := os.Rename(tmp.Name(), s.path(machine)); err != nil {
+	if err := s.writeLogFile(machine, body); err != nil {
 		http.Error(w, "cannot write log", http.StatusInternalServerError)
 		return
 	}
 	s.removeUnreferencedBlobs(machine, body)
+	s.scrubPurged(machine, purgesIn(body))
 	w.Header().Set("X-Log-Size", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusNoContent)
 }

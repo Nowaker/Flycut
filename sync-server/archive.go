@@ -23,6 +23,10 @@ const (
 )
 
 func (s *server) serveArchive(w http.ResponseWriter, r *http.Request, rest string) {
+	if rest == "related" {
+		s.serveArchiveRelated(w, r)
+		return
+	}
 	if rest != "search" {
 		http.NotFound(w, r)
 		return

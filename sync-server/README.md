@@ -61,6 +61,7 @@ text is labelled with what it is, e.g. `[image: PNG, 1920×1080, 1.2 MB]` or `[i
 Pasting it puts every representation back.
 
 Replacing a log removes that machine's blobs the new log no longer refers to (once they are ten minutes old).
+Purging a clipping removes its blobs at once (see Classifying and purging).
 
 ## Credentials
 
@@ -82,6 +83,60 @@ flycut-sync-server reveal -data ... -token-file ... -id <clipping id> -save ~/re
 The first lists sealed clippings (time, id, machine, app, length); the second prints one; the third also writes
 its pasteboard data (HTML, an image) into the directory, one file per representation.
 
+## Classifying and purging
+
+Three additions to the log format let any machine, or the web history, decide what counts as a credential
+and remove a clipping everywhere.
+
+**Content id.** `cid` = lowercase hex HMAC-SHA256(macKey, `"flycut-cid-v1"` || UTF-8(T)), where macKey is
+the MAC half of the key derivation in `FlycutEngine/FlycutSyncCrypto.h` (the second 32 bytes, `sealer.macKey`
+in `seal.go`) and T is the clipping text with leading and trailing Unicode White_Space removed (U+0009-000D,
+U+0020, U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F, U+205F, U+3000; not U+200B, U+FEFF,
+U+180E or U+001C). Only text clippings have one, not `"described"` ones. New put events carry `"cid"`; for
+older ones the reader computes it (the server opens `"enc"` to do so). `testdata/cid-vectors.json` holds
+vectors every client must reproduce byte for byte (`macHalf` there is that macKey in hex, for `token`).
+
+**Class.** `{"v":1,"op":"class","cid":"<hex>","cls":"credential"|"plain","at":<ms>,"m":"<machine>"}` names a
+text, not a clipping: it covers every copy in every list. Per cid the newest `(at, m)` wins. A clipping is
+a credential when its text is classified `credential`; without a class, when its machine sealed it. Each
+machine rewrites its own log so its lines of classified texts are sealed or unsealed to match.
+
+**Purge.** `{"v":1,"op":"purge","list":<n>,"id":"<clip id>","at":<ms>,"m":"<machine>"}` is what a user's
+delete writes. It is a tombstone, kept by compaction forever: every put or del of that `(list, id)` with
+`at` <= the purge's `at` is void, whichever machine wrote it. When a `POST` or `PUT` of a log brings purge
+lines, the server rewrites every other machine's log without the lines they void and deletes the blobs only
+those lines referred to, without the ten-minute grace. The owner of a scrubbed log finds its size changed at
+the next upload and sends its own copy again, by then with the purge applied; the other clients see the log
+rewritten (its tail no longer matches) and download it whole.
+
+The web history and the archive search apply both: classified credentials are masked like sealed ones and
+never searched, purged clippings are gone. The web history writes its own classify and purge events into
+`flycut-web.jsonl`, machine id `flycut-web`, which clients read like any machine's log.
+
+**Related entries.** `POST /v1/archive/related` (token) and `POST /web/api/related` (web session) take
+`{"list":0,"id":"..."}` or `{"text":"..."}` and answer:
+
+```json
+{"target": {"cid": "...", "length": 11, "credential": false},
+ "equal": {"count": 3, "first": 800, "last": 1100,
+           "clippings": [{"id": "...", "list": 0, "m": "mac-a", "ts": 1100, "app": "Terminal"}]},
+ "containing": [{"cid": "...", "text": "export KEY=...", "length": 22, "credential": false,
+                 "count": 2, "first": 1200, "last": 1300, "clippings": [{"id": "...", "list": 0}]}]}
+```
+
+- `equal`: live clippings with the same cid in both lists, without the target itself, newest first.
+- `containing`: live text clippings whose trimmed text contains the target's trimmed text (case-sensitive)
+  and isn't equal to it, one group per trimmed text, newest first, at most 200 groups. Only when the target's
+  trimmed text has at least 6 characters.
+- `first`/`last` are `ts` seconds. `length` counts characters (Unicode code points); the target's length is
+  its untrimmed text's, a group's its trimmed text's.
+- The token answer carries `text` for every group. The web answer leaves it out of credential groups.
+- A described clipping (an image) has no cid: empty `cid`, nothing equal or containing.
+
+Every client offers the same two dialogs on top of it: reclassifying covers the clipping and every equal
+copy at once (they share the cid), then offers each containing text; removing covers the clipping only, then
+offers the equal copies (one choice) and each containing text. Every choice starts selected.
+
 ## Web history
 
 `https://<server>/web/` lists every machine's history, merged the way Flycut merges it, with search, a
@@ -92,6 +147,10 @@ Credentials stay masked: the list and the detail never carry their text and sear
 it. **Reveal** fetches one clipping's text (`POST /web/api/reveal`, logged with the clipping id and the
 requester's address); **Hide** takes it out of the page again, and **Copy without showing** puts it on
 the clipboard without displaying it.
+
+**Mark as credential**, **Not a credential** and **Remove everywhere…** (below a clipping, or on its row's
+context menu) open the dialog described under Classifying and purging; credential variants show masked
+there too. Classifying and purging from the web is logged like Reveal.
 
 Signing in:
 
@@ -117,7 +176,8 @@ Every `/v1` request needs `Authorization: Bearer <token>`; `/web/` signs in as d
 | `GET /v1/blobs/<machine>` | `["<sha256>", ...]`, the machine's stored blobs |
 | `GET`/`HEAD /v1/blobs/<machine>/<sha256>` | the blob; 404 if not stored |
 | `PUT /v1/blobs/<machine>/<sha256>` | stores it; 400 unless the body's SHA-256 is the name (up to 256 MB) |
-| `GET /v1/archive/search?q=<words>&list=0\|1&limit=50&offset=0` | `{"matched": N, "clippings": [<put event as stored>, ...]}`: live clippings of every machine, newest rank first, duplicates kept; all words must match contents, app or machine (case-insensitive; sealed text is never searched); `limit` up to 200 |
+| `GET /v1/archive/search?q=<words>&list=0\|1&limit=50&offset=0` | `{"matched": N, "clippings": [<put event as stored>, ...]}`: live clippings of every machine, newest rank first, duplicates kept, purged ones left out; all words must match contents, app or machine (case-insensitive; a credential's text is never searched); `limit` up to 200 |
+| `POST /v1/archive/related` | `{"list","id"}` or `{"text"}` → equal copies and containing texts (see Classifying and purging) |
 | `POST /v1/web/admission` | `{"path": "/web/admit?code=..."}`, a one-time sign-in link for the web history |
 | `GET /v1/web/login` | `{"login": "...", "password": true}` |
 | `PUT`/`DELETE /v1/web/login` | sets (`{"login", "password"}`) or removes the web history password |
