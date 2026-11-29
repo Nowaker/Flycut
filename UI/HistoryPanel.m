@@ -55,6 +55,17 @@ static NSString * const kCellIdentifier = @"HistoryPanelClipping";
 	[super copy:sender];
 }
 
+// The context menu's items go to the first responder, which is the search field's editor, not this view: Copy
+// would copy the search field's (empty) selection. It is aimed here instead.
+- (NSMenu *)menuForEvent:(NSEvent *)event
+{
+	NSMenu *menu = [super menuForEvent:event];
+	for ( NSMenuItem *item in [menu itemArray] )
+		if ( [item action] == @selector(copy:) )
+			[item setTarget:self];
+	return menu;
+}
+
 - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item
 {
 	if ( [item action] == @selector(copy:) && copyWholeClipping )
