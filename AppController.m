@@ -1200,9 +1200,10 @@
 				if ( contents == nil || [flycutOperator shouldSkip:contents ofType:[capture primaryType] fromAvailableTypes:[capture types]] ) {
                    DLog(@"Contents: Empty or skipped");
                } else {
-                   BOOL enriched = !ownWrite && [self richFormatsAllowedFor:contents] && [capture addRichFormats];
+                   // The clipping keeps only what the app copied; the rich formats go on the pasteboard alone.
+                   BOOL enriched = !ownWrite && [self richFormatsAllowedFor:contents] && [capture prepareRichFormats];
                    if ( enriched )
-                       contents = [capture text] ?: contents;
+                       contents = [capture richText] ?: contents;
                    // A plain-text copy is all in its contents; anything more is kept with it.
                    NSArray *items = [capture onlyPlainText] ? nil : [capture clippingItemsStoredIn:[flycutOperator blobStore]];
                    BOOL described = nil == [capture text];
@@ -1214,7 +1215,7 @@
                        if ( ! [pbCount isEqualTo:pbBlockCount] ) {
                            [flycutOperator addClipping:contents ofType:type items:items contentsDescribeItems:described fromApp:[currRunningApp localizedName] withAppBundleURL:currRunningApp.bundleURL.path target:self clippingAddedSelector:@selector(updateMenu)];
                            // The rich formats go back on the pasteboard too, unless something was copied since.
-                           if ( enriched && [jcPasteboard changeCount] == capturedCount && [capture writeToPasteboard:jcPasteboard] ) {
+                           if ( enriched && [jcPasteboard changeCount] == capturedCount && [capture writeRichFormatsToPasteboard:jcPasteboard] ) {
                                [self setPBBlockCount:[NSNumber numberWithInt:[jcPasteboard changeCount]]];
                                [pbCount release];
                                pbCount = [[NSNumber numberWithInt:[jcPasteboard changeCount]] retain];
@@ -1772,14 +1773,19 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
     [self setPBBlockCount:[NSNumber numberWithInt:[jcPasteboard changeCount]]];
 }
 
-// Everything the clipping was copied with, or just its text if that is all it has (or all that's left).
+// Everything the clipping was copied with, or just its text if that is all it has (or all that's left), plus the
+// formats that keep a Markdown or Slack copy's formatting, worked out again because the clipping never stores them.
 // Data dropped here for the size limit is fetched back from the server first, then afterwards runs.
 -(void)putClippingOnPasteboard:(FlycutClipping *)clipping then:(void (^)(void))afterwards
 {
 	void (^done)(void) = [[afterwards copy] autorelease];
 	[[clipping retain] autorelease];
 	[flycutOperator restoreDataOfClipping:clipping completion:^{
-		if ( FlycutWriteClippingItems(clipping, [flycutOperator blobStore], jcPasteboard) )
+		FlycutBlobStore *store = [flycutOperator blobStore];
+		BOOL written = [self richFormatsAllowedFor:[clipping contents]]
+			? FlycutWriteClippingItemsWithRichFormats(clipping, store, jcPasteboard)
+			: FlycutWriteClippingItems(clipping, store, jcPasteboard);
+		if ( written )
 			[self setPBBlockCount:[NSNumber numberWithInt:[jcPasteboard changeCount]]];
 		else
 			[self addClipToPasteboard:[clipping contents]];

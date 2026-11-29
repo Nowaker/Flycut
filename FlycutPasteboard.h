@@ -41,15 +41,19 @@
 // Stores the data and returns the items in FlycutClipping's form, or nil if any of it can't be stored.
 -(NSArray *) clippingItemsStoredIn:(FlycutBlobStore *)store;
 
-// Adds the flavors that keep a Markdown or Slack copy's formatting when pasted (see FlycutRichClipboard.h):
-// HTML and Slack's delta, and for a copy out of Slack laid-out plain text, which then becomes `text`. NO,
-// changing nothing, for a copy that needs none, has more than one item, holds an image, file or other media,
-// is marked concealed, transient or auto-generated, or lost a representation to the size limit (writing it
-// back would lose that from the pasteboard too).
--(BOOL) addRichFormats;
+// Works out the flavors that keep a Markdown or Slack copy's formatting when pasted (see FlycutRichClipboard.h):
+// HTML and Slack's delta, and for a copy out of Slack laid-out plain text. They go to richItems and richText;
+// items stay exactly what the copying app offered, because the clipping stores only those and the flavors are
+// worked out again when it is pasted. NO for a copy that needs none, has more than one item, holds an image,
+// file or other media, is marked concealed, transient or auto-generated, or lost a representation to the size
+// limit (writing it back would lose that from the pasteboard too).
+-(BOOL) prepareRichFormats;
+@property (nonatomic, readonly) NSArray *richItems;
+// The plain text richItems offer: the Markdown source, or a Slack copy laid out.
+@property (nonatomic, readonly) NSString *richText;
 
-// Puts the items back on the pasteboard, e.g. after addRichFormats.
--(BOOL) writeToPasteboard:(NSPasteboard *)pasteboard;
+// Puts richItems on the pasteboard, so the copy just made pastes with its formatting.
+-(BOOL) writeRichFormatsToPasteboard:(NSPasteboard *)pasteboard;
 
 @end
 
@@ -59,6 +63,9 @@ NSString *FlycutDescribePasteboardItems(NSArray *items);
 // Puts the clipping's items on the pasteboard. NO, leaving the pasteboard alone, if it has no items
 // or none of their data is in the store.
 BOOL FlycutWriteClippingItems(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard);
+// The same, with the flavors that keep a Markdown or Slack copy's formatting worked out from the stored ones
+// and added, under the rules of prepareRichFormats. A clipping already holding them is written as it is.
+BOOL FlycutWriteClippingItemsWithRichFormats(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard);
 
 // The clipping's first image (or PDF), for previews; nil if it has none.
 NSImage *FlycutClippingImage(FlycutClipping *clipping, FlycutBlobStore *store);
