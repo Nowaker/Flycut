@@ -296,6 +296,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "seed" {
+		if err := seed(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	listen := flag.String("listen", "127.0.0.1:8742", "comma-separated host:port to listen on: loopback or Tailscale addresses, or names resolving only to such")
 	dataDir := flag.String("data", "", "directory holding the logs")
 	tokenFile := flag.String("token-file", "", "file containing the bearer token clients must send")

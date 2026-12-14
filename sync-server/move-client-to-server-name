@@ -1,0 +1,55 @@
+#!/bin/bash
+# move-client-to-server-name OLD_URL NEW_URL
+#
+# Points one Mac's Flycut at the same sync server under a new address, keeping its sync state. Flycut keeps
+# its copy of every machine's log, its own log and its upload state in a folder named after the server's host
+# (ServerSync/<host>), so changing only the address in Preferences starts an empty folder: Flycut then exports
+# its history as a new own log and replaces the server's longer one with it, and every other client replaces
+# its copy in turn. This renames the folder along with the address instead.
+#
+# Run it with Flycut quit. It refuses when the address isn't OLD_URL, the old folder or its own log is
+# missing, or the new folder already exists, and backs the old folder up beside it first. Running it again
+# with the two addresses swapped undoes it.
+#
+# FLYCUT_BUNDLE_ID (default net.nowaker.flycut.claude) names the preferences domain and the
+# Application Support folder.
+set -euo pipefail
+
+usage() { echo "usage: move-client-to-server-name OLD_URL NEW_URL   (e.g. https://claude.flycut.ts.nowaker.net https://flycut.ts.nowaker.net)" >&2; exit 2; }
+fail() { echo "move-client-to-server-name: $*" >&2; exit 1; }
+[ $# -eq 2 ] || usage
+old_url=$1 new_url=$2
+bundle_id=${FLYCUT_BUNDLE_ID:-net.nowaker.flycut.claude}
+
+# Flycut names the folder host + path + _port, with unsafe characters as "_"; only plain https://host
+# addresses are handled here, where the name is the host.
+host_of() {
+	[[ $1 =~ ^https://([A-Za-z0-9.-]+)/?$ ]] || fail "$1: give a plain https://<host> address"
+	echo "${BASH_REMATCH[1]}"
+}
+old_host=$(host_of "$old_url")
+new_host=$(host_of "$new_url")
+[ "$old_host" != "$new_host" ] || fail "both addresses name $old_host"
+
+if lsappinfo info -only pid -app "$bundle_id" 2>/dev/null | grep -q '[0-9]'; then
+	fail "Flycut ($bundle_id) is running; quit it first"
+fi
+current=$(defaults read "$bundle_id" syncServerURL 2>/dev/null || true)
+[ "${current%/}" = "${old_url%/}" ] || fail "Flycut syncs with '${current:-nothing}', not $old_url"
+
+root="$HOME/Library/Application Support/$bundle_id/ServerSync"
+src="$root/$old_host" dst="$root/$new_host"
+[ -d "$src" ] || fail "$src is missing"
+[ -f "$src/.upload-state.json" ] || fail "$src has no upload state, so it isn't a synced folder"
+ls "$src"/*.jsonl >/dev/null 2>&1 || fail "$src holds no logs"
+[ ! -e "$dst" ] || fail "$dst already exists; it would be mixed with this one"
+
+backup="$root/.backup-$old_host-$(date -u +%Y%m%dT%H%M%SZ)"
+ditto "$src" "$backup"
+inventory() { (cd "$1" && find . -type f -exec /usr/bin/stat -f '%N %z' {} + | LC_ALL=C sort); }
+[ "$(inventory "$src")" = "$(inventory "$backup")" ] || fail "backup $backup doesn't match $src; nothing moved"
+chmod -R go-rwx "$backup"
+
+mv "$src" "$dst"
+defaults write "$bundle_id" syncServerURL "$new_url"
+echo "moved $src -> $dst, syncServerURL=$new_url (backup: $backup)"

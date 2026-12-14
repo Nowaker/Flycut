@@ -37,6 +37,41 @@ flycut.example.ts.net {
 }
 ```
 
+## Rebuilding a lost server
+
+Every client keeps a copy of every machine's log it synced, with that pasteboard data, in
+`~/Library/Application Support/<bundle id>/ServerSync/<server host>/`, and its own log there is the authority
+for its machine. With the server's files gone, rebuild them from those folders before the server starts:
+
+```sh
+flycut-sync-server seed -data ~/.local/share/flycut-sync-server/logs -dry-run COPY-FROM-MAC-A COPY-FROM-MAC-B
+flycut-sync-server seed -data ~/.local/share/flycut-sync-server/logs COPY-FROM-MAC-A COPY-FROM-MAC-B
+```
+
+Give it copies of the folders taken with Flycut quit or between rounds. Per machine it takes the longest copy
+and stops if another copy isn't a prefix of it; it never shrinks or replaces a log the data directory already
+has. It copies only the blobs a log refers to, each checked against its name, lines byte for byte (sealed
+clippings stay sealed), then applies the logs' purges to the other logs. It prints, per machine, what it
+wrote and how many referenced blobs no copy had.
+
+The server must get the old token back: sealing and content ids are derived from it, and the clients still
+send it. Start the server only after seeding. A client whose copy of a log is longer than the server's
+replaces its copy with the server's, so a client reaching an empty or partly seeded server loses data.
+
+## Moving clients to a new address
+
+A client names its sync folder after the server's host, so changing only the address starts an empty folder,
+and Flycut then replaces its log on the server with a fresh export. Move the folder with the address instead,
+with Flycut quit:
+
+```sh
+move-client-to-server-name https://old.example.ts.net https://new.example.ts.net
+```
+
+It refuses when Flycut syncs with another address, the old folder or its log is missing, or the new folder
+exists, and backs the old folder up beside it first. The same command with the addresses swapped undoes it.
+Keep serving the old name until every client has moved.
+
 ## Connect Flycut
 
 Preferences > History > Sync history through a server:
