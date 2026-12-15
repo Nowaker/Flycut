@@ -335,22 +335,19 @@
     }
     else
     {
-        // We need to do a little trick to get the search box functional.  Figure out what is currently active.
-        NSString *currRunningApp = @"";
-        NSRunningApplication *currApp = nil;
-        for (currApp in [[NSWorkspace sharedWorkspace] runningApplications])
-            if ([currApp isActive])
-            {
-                currRunningApp = [currApp localizedName];
-                break;
-            }
-
-        if ( [currRunningApp rangeOfString:@"Flycut"].location == NSNotFound )
+        // We need to do a little trick to get the search box functional: the menu is closed, Flycut activated, and the
+        // menu reopened. Whether Flycut is active is asked of Flycut itself, never matched by its name: the name test
+        // "Flycut" stopped matching once the app was renamed "FlyCut (Dev Nowaker)", so every reopened menu was taken
+        // for a first one and cancelled again, every 0.2 s, holding the keyboard focus. And the reopen happens once per
+        // open at most, so no state can turn it into a loop again.
+        if ( ![NSApp isActive] && !reopeningMenuAfterActivation )
         {
-            // We haven't activated Flycut yet.
-            currentRunningApplication = [currApp retain]; // Remember what app we came from.
+            NSRunningApplication *currApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
+            [currentRunningApplication release];
+            currentRunningApplication = [currApp isEqual:[NSRunningApplication currentApplication]] ? nil : [currApp retain]; // Remember what app we came from.
             [menu cancelTracking]; // Prevent the menu from displaying, since activateIgnoringOtherApps would close it anyway.
             [NSApp activateIgnoringOtherApps: YES]; // Required to make the search field firstResponder any good.
+            reopeningMenuAfterActivation = YES;
             [self performSelector:@selector(showMenuAfterActivation) withObject:nil afterDelay:0.2 inModes:[NSArray arrayWithObject:NSRunLoopCommonModes]]; // Because we really do want the menu open.
         }
         else
@@ -405,7 +402,9 @@
 
 - (void)showMenuAfterActivation
 {
+    // Tracks the menu until it closes, so the reopened menu's menuWillOpen: still sees the flag.
     [statusItem popUpStatusItemMenu:jcMenu];
+    reopeningMenuAfterActivation = NO;
 }
 
 - (void)activateSearchBox

@@ -67,6 +67,7 @@
     NSResponder *menuFirstResponder;
     dispatch_queue_t menuQueue;
     NSRunningApplication *currentRunningApplication;
+    BOOL reopeningMenuAfterActivation;
     IBOutlet NSSlider * heightSlider;
     IBOutlet NSSlider * widthSlider;
     
