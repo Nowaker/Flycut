@@ -67,6 +67,17 @@ static void DetectorRules(void)
 	CHECK([[detector titleForRule:@"no-such-rule"] isEqualToString:@"credential"], "unknown rules are called credential");
 	CHECK(![detector isCredential:@"hello world"], "plain words aren't");
 	CHECK(![detector isCredential:@"Q8hn2vx"], "shorter than minRandomLength isn't");
+	for ( NSString *separator in @[@"=", @">", @":=", @"::=", @":::=", @"||", @":", @"=>", @"?=", @","] ) {
+		NSString *sample = [NSString stringWithFormat:@"secret %@ 'Q7fV9jLm2xR4kT8p'", separator];
+		CHECK([[detector credentialRuleInText:sample] isEqualToString:@"generic-api-key"],
+			  "generic rule detects a synthetic value after %s", [separator UTF8String]);
+	}
+	NSString *prose = [@"" stringByPaddingToLength:65536 withString:@"The password instructions are in the help center.\n" startingAtIndex:0];
+	CHECK(![detector isCredential:prose], "ordinary prose mentioning passwords stays plain");
+	FlycutCredentialDetector *custom = [[[FlycutCredentialDetector alloc] initWithRulesData:
+		[@"{\"rules\":[{\"id\":\"generic-api-key\",\"regex\":\"sample value\"}]}" dataUsingEncoding:NSUTF8StringEncoding]] autorelease];
+	CHECK([[custom credentialRuleInText:@"sample value"] isEqualToString:@"generic-api-key"],
+		  "a custom regex does not inherit the bundled rule's separator requirement by ID");
 
 	FlycutCredentialDetector *withoutWords = [[[FlycutCredentialDetector alloc] initWithRulesData:
 		[NSData dataWithContentsOfFile:[engineDirectory stringByAppendingPathComponent:@"credential-rules.json"]]] autorelease];

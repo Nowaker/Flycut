@@ -65,6 +65,9 @@ static NSRegularExpression *Compile(NSString *pattern)
 	return regex;
 }
 
+// Tie the prefilter to the exact pattern, not its ID: custom rules can reuse the ID.
+static NSString *const kGenericAPIKeyPattern = @"(?i)[\\w.-]{0,50}?(?:access|auth|api|credential|creds|key|passw(?:or)?d|secret|token)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[`'\"\\s=]{0,5}([\\w.=-]{10,150}|[a-z0-9][a-z0-9+/]{11,}={0,3})(?:[`'\"\\s;]|\\\\[nr]|$)";
+
 +(NSString *) wordListNameInRulesData:(NSData *)data
 {
 	NSDictionary *config = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -115,9 +118,13 @@ static NSSet *WordsInList(NSData *data)
 		}
 		if ( [rule objectForKey:@"title"] )
 			[ruleTitles setObject:[rule objectForKey:@"title"] forKey:[rule objectForKey:@"id"]];
-		[compiled addObject:@{@"id": [rule objectForKey:@"id"], @"regex": regex,
+		NSMutableDictionary *compiledRule = [NSMutableDictionary dictionaryWithDictionary:@{@"id": [rule objectForKey:@"id"], @"regex": regex,
 							  @"keywords": [rule objectForKey:@"keywords"] ?: @[],
 							  @"entropy": [rule objectForKey:@"entropy"] ?: @0, @"allowSecret": allowSecret}];
+		if ( [[rule objectForKey:@"id"] isEqual:@"generic-api-key"]
+			&& [[rule objectForKey:@"regex"] isEqualToString:kGenericAPIKeyPattern] )
+			[compiledRule setObject:[NSCharacterSet characterSetWithCharactersInString:@"=>:|,"] forKey:@"requiredSeparator"];
+		[compiled addObject:compiledRule];
 	}
 	rules = [compiled copy];
 
@@ -165,6 +172,10 @@ static NSSet *WordsInList(NSData *data)
 		if ( !found )
 			return NO;
 	}
+	// Every alternative in the mandatory separator contains at least one of these characters.
+	NSCharacterSet *separator = [rule objectForKey:@"requiredSeparator"];
+	if ( separator && [text rangeOfCharacterFromSet:separator].location == NSNotFound )
+		return NO;
 	double minimumEntropy = [[rule objectForKey:@"entropy"] doubleValue];
 	NSRegularExpression *regex = [rule objectForKey:@"regex"];
 	NSArray *allowSecret = [rule objectForKey:@"allowSecret"];
