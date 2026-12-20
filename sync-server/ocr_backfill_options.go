@@ -36,7 +36,7 @@ func addOCRBackfillFlags(flags *flag.FlagSet) *ocrBackfillOptions {
 	flags.StringVar(&o.wordList, "ocr-classifier-words", "", "absolute path to FlyCut credential word list")
 	flags.IntVar(&o.cfg.BatchSize, "ocr-batch-size", o.cfg.BatchSize, "maximum revisions between resource checks")
 	flags.DurationVar(&o.cfg.ItemInterval, "ocr-item-interval", o.cfg.ItemInterval, "minimum time between recognition jobs")
-	flags.Float64Var(&o.maxLoad, "ocr-max-load", 4, "pause backfill above this one-minute load average")
+	flags.Float64Var(&o.maxLoad, "ocr-max-load", 4, "pause backfill at or above this one-minute load average")
 	flags.Float64Var(&o.minDiskGiB, "ocr-min-free-gib", 50, "pause backfill below this free disk space")
 	return o
 }
@@ -110,7 +110,7 @@ func (o *ocrBackfillOptions) resourcesOK(ctx context.Context, dir string) (bool,
 	if err != nil || math.IsNaN(minute) || math.IsInf(minute, 0) || minute < 0 {
 		return false, errors.New("invalid load average")
 	}
-	if minute > o.maxLoad {
+	if minute >= o.maxLoad {
 		return false, nil
 	}
 	disk, err := exec.CommandContext(ctx, "/bin/df", "-Pk", dir).Output()
