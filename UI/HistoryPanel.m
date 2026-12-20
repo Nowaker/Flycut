@@ -15,6 +15,13 @@ static const CGFloat kRowHeight = 38;
 static const NSUInteger kPreviewLimit = 100000;
 static NSString * const kCellIdentifier = @"HistoryPanelClipping";
 
+static NSFont *HistoryPreviewFont(void)
+{
+	if ( @available(macOS 10.15, *) )
+		return [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+	return [NSFont userFixedPitchFontOfSize:12];
+}
+
 // Selected rows are drawn emphasized even though the search field, not the table, has keyboard focus.
 @interface HistoryPanelRowView : NSTableRowView
 @end
@@ -217,10 +224,7 @@ static NSString * const kCellIdentifier = @"HistoryPanelClipping";
 	preview.autoresizingMask = NSViewWidthSizable;
 	preview.backgroundColor = [NSColor textBackgroundColor];
 	previewScroll.backgroundColor = [NSColor textBackgroundColor];
-	if ( @available(macOS 10.15, *) )
-		preview.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-	else
-		preview.font = [NSFont userFixedPitchFontOfSize:12];
+	preview.font = HistoryPreviewFont();
 	previewScroll.documentView = preview;
 	[background addSubview:previewScroll];
 
@@ -543,15 +547,18 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	FlycutClipping *clipping = [self selectedClipping];
 	BOOL masked = [self isMasked:clipping];
 	preview.copiesWholeClippingOnly = masked || [clipping contentsDescribeItems];
-	preview.textColor = masked ? [NSColor systemRedColor] : [NSColor textColor];
 	NSString *contents = masked ? [FlycutMaskedCredential([[FlycutCredentialClassifier sharedClassifier] credentialTitleOfClipping:clipping], [clipping contents])
 								   stringByAppendingString:@"\n\nReveal it with ⌘R or the row's context menu. Copy and paste work as usual."]
 		: [clipping contents] ?: @"";
 	if ( [contents length] > kPreviewLimit )
 		contents = [[contents substringToIndex:kPreviewLimit] stringByAppendingString:@"\n…"];
-	[preview setString:contents];
-	if ( masked )
-		[preview setTextColor:[NSColor systemRedColor]];
+	// Replacing plain text can inherit the previous preview's first run or typing attributes.
+	NSFont *font = HistoryPreviewFont();
+	NSDictionary *bodyAttributes = @{NSFontAttributeName: font,
+		NSForegroundColorAttributeName: masked ? [NSColor systemRedColor] : [NSColor textColor]};
+	preview.font = font;
+	preview.typingAttributes = bodyAttributes;
+	[[preview textStorage] setAttributedString:[[[NSAttributedString alloc] initWithString:contents attributes:bodyAttributes] autorelease]];
 
 	NSImage *image = nil;
 	if ( [clipping items] && [self.historyDelegate respondsToSelector:@selector(historyPanel:imageForClipping:)] )
