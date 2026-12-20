@@ -129,7 +129,10 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
         @0, @"textRecognitionLevel",
         DefaultTextRecognitionLanguages, @"textRecognitionLanguages",
         @YES, @"animateIconWhileRecognizing",
-        @NO, @"addRecognizedTextToClipboard",
+		@NO, @"addRecognizedTextToClipboard",
+		@YES, FlycutOfferArchiveSearch,
+		@YES, FlycutAllowCredentialReveal,
+		@YES, FlycutAllowRemoveEverywhere,
         nil]];
 
 	/* For testing, the ability to force initial values of the sync settings:
@@ -232,6 +235,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 - (void)awakeFromNib
 {
 	[self buildAppearancesPreferencePanel];
+	[self buildHistoryFeaturePreferences];
 	[self buildTextRecognitionPreferencePane];
 	recognitionQueue = [[NSMutableArray alloc] init];
 	recognitionResults = [[NSMutableDictionary alloc] init];
@@ -898,6 +902,35 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 		else
 			[self hideICloudSyncPreferencesIn:subview];
 	}
+}
+
+-(void) buildHistoryFeaturePreferences
+{
+	NSView *pane = nil;
+	for ( NSView *view in [[prefsPanel contentView] subviews] ) {
+		if ( ![view isKindOfClass:[NSTabView class]] )
+			continue;
+		for ( NSTabViewItem *tab in [(NSTabView *)view tabViewItems] )
+			if ( [[tab identifier] isEqual:@"clock.arrow.circlepath"] )
+				pane = [tab view];
+	}
+	NSArray *titles = @[@"Offer server archive search", @"Allow temporary credential reveal", @"Enable Remove Everywhere"];
+	NSArray *keys = @[FlycutOfferArchiveSearch, FlycutAllowCredentialReveal, FlycutAllowRemoveEverywhere];
+	for ( NSUInteger i = 0; i < [keys count]; i++ ) {
+		NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(14 + (i % 2) * 236, i < 2 ? 23 : 5, 232, 18)] autorelease];
+		[button setButtonType:NSSwitchButton];
+		[button setTitle:[titles objectAtIndex:i]];
+		[button setTag:i];
+		[self setBinding:@"value" forKey:[keys objectAtIndex:i] andOrAction:@selector(historyFeaturePreferenceChanged:) on:button];
+		[pane addSubview:button];
+	}
+}
+
+-(IBAction) historyFeaturePreferenceChanged:(NSButton *)sender
+{
+	if ( [sender tag] == 2 && [sender state] == NSControlStateValueOff )
+		historyRemovalGeneration++;
+	[historyPanel historyPreferencesChanged];
 }
 
 -(NSBox*) preferencePanelTextFieldRowForText:(NSString*)title placeholder:(NSString*)placeholder frameMaxY:(int)frameMaxY binding:(NSString*)keyPath action:(SEL)action
@@ -2507,6 +2540,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 }
 
 - (void)showRelatedDialogFor:(FlycutClipping *)clipping inList:(int)list action:(FlycutRelatedAction)action {
+	NSUInteger removalGeneration = historyRemovalGeneration;
 	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
 	FlycutRelatedChoices *local = [[[FlycutRelatedChoices alloc] initWithAction:action target:clipping inList:list
 		history:[flycutOperator clippingsInFavorites:NO] favorites:[flycutOperator clippingsInFavorites:YES] classifier:classifier] autorelease];
@@ -2523,9 +2557,11 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	[RelatedChoicesWindow showWithChoices:local targetLabel:label targetMasked:masked lookUp:lookUp
 								localNote:mirror ? nil : @"Not syncing through a server: this Mac's history only."
 									apply:^(FlycutRelatedChoices *choices) {
-		if ( action == FlycutRelatedActionRemove )
+		if ( action == FlycutRelatedActionRemove ) {
+			if ( removalGeneration != historyRemovalGeneration || ![[NSUserDefaults standardUserDefaults] boolForKey:FlycutAllowRemoveEverywhere] )
+				return;
 			[flycutOperator purgeEntries:[choices entriesToPurge]];
-		else
+		} else
 			[flycutOperator classifyContentIds:[choices contentIdsToClassify]
 											as:action == FlycutRelatedActionMarkCredential ? FlycutCredentialClassCredential : FlycutCredentialClassPlain];
 		[self updateMenu];
@@ -2535,6 +2571,8 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 }
 
 - (void)historyPanel:(HistoryPanel *)panel removeClipping:(FlycutClipping *)clipping inList:(int)list {
+	if ( ![[NSUserDefaults standardUserDefaults] boolForKey:FlycutAllowRemoveEverywhere] )
+		return;
 	[self showRelatedDialogFor:clipping inList:list action:FlycutRelatedActionRemove];
 }
 

@@ -16,6 +16,10 @@
 
 @class HistoryPanel;
 
+extern NSString *const FlycutOfferArchiveSearch;
+extern NSString *const FlycutAllowCredentialReveal;
+extern NSString *const FlycutAllowRemoveEverywhere;
+
 @protocol HistoryPanelDelegate <NSObject>
 - (NSArray *)historyPanel:(HistoryPanel *)panel clippingsInFavorites:(BOOL)favorites;
 - (void)historyPanel:(HistoryPanel *)panel pasteClipping:(FlycutClipping *)clipping inFavorites:(BOOL)favorites;
@@ -50,6 +54,7 @@
 - (void)showOnActiveScreen;
 - (void)dismiss;
 - (void)reloadClippings;
+- (void)historyPreferencesChanged;
 - (void)refreshPreview;
 - (void)selectNext;
 - (void)selectPrevious;

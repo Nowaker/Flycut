@@ -163,6 +163,8 @@ int main(void)
 {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
+		[[NSUserDefaults standardUserDefaults] registerDefaults:@{
+			FlycutOfferArchiveSearch: @YES, FlycutAllowCredentialReveal: @YES, FlycutAllowRemoveEverywhere: @YES}];
 		Fixtures *fixtures = [[[Fixtures alloc] init] autorelease];
 		FlycutClipping *rich = Clipping(@"fixture rich\nsecond line", @"public.html", FlycutCredentialNo);
 		FlycutClipping *plain = Clipping(@"fixture plain", nil, FlycutCredentialNo);

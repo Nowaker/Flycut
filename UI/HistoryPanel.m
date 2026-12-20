@@ -87,6 +87,10 @@ static NSFont *HistoryPreviewFont(void)
 }
 @end
 
+NSString *const FlycutOfferArchiveSearch = @"offerArchiveSearch";
+NSString *const FlycutAllowCredentialReveal = @"allowCredentialReveal";
+NSString *const FlycutAllowRemoveEverywhere = @"allowRemoveEverywhere";
+
 @implementation HistoryPanel {
 	NSSearchField *searchField;
 	NSSegmentedControl *listSwitch;
@@ -108,6 +112,7 @@ static NSFont *HistoryPreviewFont(void)
 	NSUInteger archiveMatched;
 	NSString *archiveError;
 	BOOL archiveSearching, archiveSearched;
+	NSUInteger archiveGeneration;
 }
 
 - (instancetype)initWithHistoryDelegate:(id<HistoryPanelDelegate>)delegate
@@ -363,12 +368,14 @@ static NSFont *HistoryPreviewFont(void)
 
 - (BOOL)offersArchive
 {
-	return [[searchField stringValue] length] > 0 && [self.historyDelegate respondsToSelector:@selector(historyPanelCanSearchArchive:)]
+	return [[NSUserDefaults standardUserDefaults] boolForKey:FlycutOfferArchiveSearch]
+		&& [[searchField stringValue] length] > 0 && [self.historyDelegate respondsToSelector:@selector(historyPanelCanSearchArchive:)]
 		&& [self.historyDelegate historyPanelCanSearchArchive:self];
 }
 
 - (void)resetArchive
 {
+	archiveGeneration++;
 	[archiveWords release];
 	[archiveClippings release];
 	[archiveEvents release];
@@ -380,6 +387,18 @@ static NSFont *HistoryPreviewFont(void)
 	archiveError = nil;
 	archiveMatched = 0;
 	archiveSearching = archiveSearched = NO;
+}
+
+- (void)historyPreferencesChanged
+{
+	if ( ![[NSUserDefaults standardUserDefaults] boolForKey:FlycutAllowCredentialReveal] ) {
+		[revealedClipping release];
+		revealedClipping = nil;
+	}
+	if ( ![self offersArchive] )
+		[self resetArchive];
+	[self applyFilterSelectingFirst:NO];
+	[self refreshPreview];
 }
 
 // The server's results minus the clippings already listed locally.
@@ -405,12 +424,13 @@ static NSFont *HistoryPreviewFont(void)
 		return;
 	NSString *words = [[[searchField stringValue] copy] autorelease];
 	[self resetArchive];
+	NSUInteger generation = archiveGeneration;
 	archiveWords = [words copy];
 	archiveSearching = YES;
 	[self applyFilterSelectingFirst:NO];
 	[self.historyDelegate historyPanel:self searchArchiveFor:words inFavorites:showsFavorites
 							completion:^(NSArray *clippings, NSArray *events, NSUInteger matched, NSString *error) {
-		if ( !archiveSearching || ![archiveWords isEqualToString:words] )
+		if ( generation != archiveGeneration || !archiveSearching || ![self offersArchive] )
 			return;	// the search changed meanwhile
 		archiveSearching = NO;
 		if ( error )
@@ -594,7 +614,10 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	else if ( archiveSearched )
 		count = [count stringByAppendingFormat:@" · %lu more on server", (unsigned long)[serverClippings count]];
 	NSString *other = showsFavorites ? @"history" : @"favorites";
-	statusLabel.stringValue = [NSString stringWithFormat:@"%@     ⏎ paste    ⌘⏎ copy    ⌘R reveal    ⌘⌫ remove    ⇥ %@    esc close", count, other];
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	NSString *revealHint = [defaults boolForKey:FlycutAllowCredentialReveal] ? @"    ⌘R reveal" : @"";
+	NSString *removeHint = [defaults boolForKey:FlycutAllowRemoveEverywhere] ? @"    ⌘⌫ remove" : @"";
+	statusLabel.stringValue = [NSString stringWithFormat:@"%@     ⏎ paste    ⌘⏎ copy%@%@    ⇥ %@    esc close", count, revealHint, removeHint, other];
 	if ( self.recordingPaused ) {
 		statusLabel.stringValue = [@"Not recording copies (option-click ✄ to resume) · " stringByAppendingString:statusLabel.stringValue];
 		statusLabel.textColor = [NSColor systemRedColor];
@@ -632,6 +655,8 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 
 - (void)removeRow:(NSInteger)row
 {
+	if ( ![[NSUserDefaults standardUserDefaults] boolForKey:FlycutAllowRemoveEverywhere] )
+		return;
 	FlycutClipping *clipping = [[[self clippingAtRow:row] retain] autorelease];
 	if ( nil == clipping )
 		return;
@@ -657,6 +682,8 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 
 - (void)toggleRevealOfRow:(NSInteger)row
 {
+	if ( ![[NSUserDefaults standardUserDefaults] boolForKey:FlycutAllowCredentialReveal] )
+		return;
 	FlycutClipping *clipping = [self clippingAtRow:row];
 	if ( ![[FlycutCredentialClassifier sharedClassifier] isCredentialClipping:clipping] )
 		return;
@@ -693,7 +720,8 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	[self selectRow:row];
 	BOOL credential = [[FlycutCredentialClassifier sharedClassifier] isCredentialClipping:clipping];
 	NSMenuItem *item;
-	if ( credential ) {
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	if ( credential && [defaults boolForKey:FlycutAllowCredentialReveal] ) {
 		item = [menu addItemWithTitle:clipping == revealedClipping ? @"Hide" : @"Reveal" action:@selector(revealClickedRow:) keyEquivalent:@"r"];
 		item.target = self;
 	}
@@ -705,8 +733,10 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 		item.target = self;
 		item.tag = credential ? 0 : 1;
 	}
-	item = [menu addItemWithTitle:@"Remove Everywhere…" action:@selector(removeClickedRow:) keyEquivalent:@"\b"];
-	item.target = self;
+	if ( [defaults boolForKey:FlycutAllowRemoveEverywhere] ) {
+		item = [menu addItemWithTitle:@"Remove Everywhere…" action:@selector(removeClickedRow:) keyEquivalent:@"\b"];
+		item.target = self;
+	}
 }
 
 - (void)revealClickedRow:(id)sender

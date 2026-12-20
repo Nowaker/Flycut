@@ -28,6 +28,7 @@
 @interface AppController : NSObject <NSMenuDelegate, NSApplicationDelegate, FlycutStoreDelegate, FlycutOperatorDelegate, BezelWindowDelegate, HistoryPanelDelegate> {
     BezelWindow					*bezel;
 	HistoryPanel				*historyPanel;
+	NSUInteger				historyRemovalGeneration;
 	SGHotKey					*mainHotKey;
 	SGHotKey					*secondHotKey;
 	IBOutlet SRRecorderControl	*mainRecorder;
