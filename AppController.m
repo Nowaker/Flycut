@@ -234,6 +234,12 @@
     [self switchMenuIconTo: [[NSUserDefaults standardUserDefaults] integerForKey:@"menuIcon"]];
 	[statusItem setMenu:jcMenu];
     [jcMenu setDelegate:self];
+    // Next to the other way of browsing history, and counted among the base items below like the nib's own.
+    historyWindowMenuItem = [[NSMenuItem alloc] initWithTitle:@"History Window…" action:@selector(showHistoryWindow:) keyEquivalent:@""];
+    [historyWindowMenuItem setTarget:self];
+    NSInteger webHistoryIndex = [jcMenu indexOfItemWithTarget:self andAction:@selector(openWebHistory:)];
+    [jcMenu insertItem:historyWindowMenuItem atIndex:webHistoryIndex >= 0 ? webHistoryIndex : [jcMenu numberOfItems]];
+    [self updateHistoryWindowMenuItemShortcut];
     jcMenuBaseItemsCount = [[[[jcMenu itemArray] reverseObjectEnumerator] allObjects] count];
     [statusItem setEnabled:YES];
 
@@ -316,8 +322,14 @@
 	return click && ([NSEvent modifierFlags] & NSEventModifierFlagOption);
 }
 
+-(void)menuNeedsUpdate:(NSMenu *)menu
+{
+    [self updateHistoryWindowMenuItemShortcut];
+}
+
 -(void)menuWillOpen:(NSMenu *)menu
 {
+    opensHistoryPanelOnResignActive = NO; // A "History Window…" choice whose hand-back never completed is stale now.
     if ( [self menuOpenedByOptionClick] ) {
         [menu cancelTracking];
         bool disableStore = [self toggleMenuIconDisabled];
@@ -411,6 +423,66 @@
 {
     menuFirstResponder = [[searchBox window] firstResponder]; // So we can return control to normal menu function if the user presses an arrow key.
     [[searchBox window] makeFirstResponder:searchBox]; // So the search box works.
+}
+
+// Opens the window the history hotkey opens, over the app the menu was opened from, so a paste from it lands there.
+// Opening the menu activated Flycut (see menuWillOpen:), and the panel closes as soon as it stops being key, so it
+// can't open while Flycut is still to give that app back: Flycut gives it back here and opens the panel once it has
+// resigned, which is how the hotkey finds things. The hand-back reactivateCurrentRunningApplication would make after
+// this action is taken over here.
+-(IBAction) showHistoryWindow:(id)sender
+{
+    NSRunningApplication *previousApplication = [currentRunningApplication autorelease];
+    currentRunningApplication = nil;
+    opensHistoryPanelOnResignActive = [NSApp isActive] && previousApplication != nil;
+    if ( opensHistoryPanelOnResignActive && [previousApplication activateWithOptions:NSApplicationActivateIgnoringOtherApps] )
+        return;
+    [self showHistoryPanel];
+}
+
+- (void)applicationDidResignActive:(NSNotification *)notification
+{
+    if ( opensHistoryPanelOnResignActive )
+        [self showHistoryPanel];
+}
+
+// The item shows the shortcut of whichever hotkey opens the history window (main or second, see mainHotkeyOpensBezel),
+// read when the menu opens so it follows both preferences. It is a reminder: the hotkey is global and takes the key
+// before the menu would.
+-(void) updateHistoryWindowMenuItemShortcut
+{
+    KeyCombo combo = [([self mainHotkeyOpensBezel] ? secondRecorder : mainRecorder) keyCombo];
+    NSString *key = combo.code == ShortcutRecorderEmptyCode ? @"" : [self menuKeyEquivalentForKeyCode:combo.code];
+    [historyWindowMenuItem setKeyEquivalent:key ?: @""];
+    [historyWindowMenuItem setKeyEquivalentModifierMask:[key length] ? combo.flags & NSEventModifierFlagDeviceIndependentFlagsMask : 0];
+}
+
+// A menu shows a letter key as its unshifted character and the keys without one as AppKit's function-key characters.
+-(NSString *) menuKeyEquivalentForKeyCode:(NSInteger)keyCode
+{
+    static NSDictionary *specialKeys = nil;
+    if ( nil == specialKeys )
+        specialKeys = [@{@(kSRKeysF1): @(NSF1FunctionKey), @(kSRKeysF2): @(NSF2FunctionKey), @(kSRKeysF3): @(NSF3FunctionKey),
+                         @(kSRKeysF4): @(NSF4FunctionKey), @(kSRKeysF5): @(NSF5FunctionKey), @(kSRKeysF6): @(NSF6FunctionKey),
+                         @(kSRKeysF7): @(NSF7FunctionKey), @(kSRKeysF8): @(NSF8FunctionKey), @(kSRKeysF9): @(NSF9FunctionKey),
+                         @(kSRKeysF10): @(NSF10FunctionKey), @(kSRKeysF11): @(NSF11FunctionKey), @(kSRKeysF12): @(NSF12FunctionKey),
+                         @(kSRKeysF13): @(NSF13FunctionKey), @(kSRKeysF14): @(NSF14FunctionKey), @(kSRKeysF15): @(NSF15FunctionKey),
+                         @(kSRKeysF16): @(NSF16FunctionKey), @(kSRKeysF17): @(NSF17FunctionKey), @(kSRKeysF18): @(NSF18FunctionKey),
+                         @(kSRKeysF19): @(NSF19FunctionKey),
+                         @(kSRKeysSpace): @(' '), @(kSRKeysTabRight): @(NSTabCharacter),
+                         @(kSRKeysReturnR2L): @(NSCarriageReturnCharacter), @(kSRKeysReturn): @(NSEnterCharacter),
+                         @(kSRKeysEscape): @(0x1B), @(kSRKeysDeleteLeft): @(NSBackspaceCharacter),
+                         @(kSRKeysDeleteRight): @(NSDeleteFunctionKey), @(kSRKeysPadClear): @(NSClearLineFunctionKey),
+                         @(kSRKeysLeftArrow): @(NSLeftArrowFunctionKey), @(kSRKeysRightArrow): @(NSRightArrowFunctionKey),
+                         @(kSRKeysUpArrow): @(NSUpArrowFunctionKey), @(kSRKeysDownArrow): @(NSDownArrowFunctionKey),
+                         @(kSRKeysNorthwestArrow): @(NSHomeFunctionKey), @(kSRKeysSoutheastArrow): @(NSEndFunctionKey),
+                         @(kSRKeysPageUp): @(NSPageUpFunctionKey), @(kSRKeysPageDown): @(NSPageDownFunctionKey),
+                         @(kSRKeysHelp): @(NSHelpFunctionKey)} retain];
+    NSNumber *special = [specialKeys objectForKey:@(keyCode)];
+    if ( nil == special )
+        return [SRCharacterForKeyCodeAndCocoaFlags(keyCode, 0) lowercaseString];
+    unichar character = [special unsignedShortValue];
+    return [NSString stringWithCharacters:&character length:1];
 }
 
 -(IBAction) activateAndOrderFrontStandardAboutPanel:(id)sender
@@ -1474,20 +1546,35 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 
 -(void) showOrAdvanceHistoryPanel
 {
+	if ( ![[self historyPanel] isVisible] ) {
+		[self showHistoryPanel];
+		return;
+	}
+	if ( isBezelDisplayed ) {
+		isBezelPinned = NO;
+		[self hideBezel];
+	}
+	if ( [NSEvent modifierFlags] & NSEventModifierFlagShift )
+		[historyPanel selectPrevious];
+	else
+		[historyPanel selectNext];
+}
+
+// Opens the history window fresh, or leaves an open one as it is.
+-(void) showHistoryPanel
+{
+	opensHistoryPanelOnResignActive = NO;
 	if ( isBezelDisplayed ) {
 		isBezelPinned = NO;
 		[self hideBezel];
 	}
 	if ( [[self historyPanel] isVisible] ) {
-		if ( [NSEvent modifierFlags] & NSEventModifierFlagShift )
-			[historyPanel selectPrevious];
-		else
-			[historyPanel selectNext];
-	} else {
-		[self restoreStashedStoreAndUpdate];
-		historyPanel.recordingPaused = [flycutOperator storeDisabled];
-		[historyPanel showOnActiveScreen];
+		[historyPanel makeKeyAndOrderFront:nil];
+		return;
 	}
+	[self restoreStashedStoreAndUpdate];
+	historyPanel.recordingPaused = [flycutOperator storeDisabled];
+	[historyPanel showOnActiveScreen];
 }
 
 -(void) showOrAdvanceBezel
@@ -2085,6 +2172,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 - (void) dealloc {
 	[bezel release];
 	[historyPanel release];
+	[historyWindowMenuItem release];
 	[srTransformer release];
 	[super dealloc];
 }

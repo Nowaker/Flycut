@@ -63,6 +63,8 @@
     // The menu attatched to same
     IBOutlet NSMenu *jcMenu;
     int jcMenuBaseItemsCount;
+    NSMenuItem *historyWindowMenuItem;
+    BOOL opensHistoryPanelOnResignActive;
     IBOutlet NSSearchField *searchBox;
     NSResponder *menuFirstResponder;
     dispatch_queue_t menuQueue;
@@ -118,6 +120,7 @@
 -(void) updateMenu;
 -(IBAction) processMenuClippingSelection:(id)sender;
 -(IBAction) activateAndOrderFrontStandardAboutPanel:(id)sender;
+-(IBAction) showHistoryWindow:(id)sender;
 
 // Preference related
 -(IBAction) showPreferencePanel:(id)sender;
