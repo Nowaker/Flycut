@@ -98,6 +98,16 @@ Pasting it puts every representation back.
 Replacing a log removes that machine's blobs the new log no longer refers to (once they are ten minutes old).
 Purging a clipping removes its blobs at once (see Classifying and purging).
 
+### Image text recognition
+
+New macOS clients can append recognized text to the existing clipping. They send a normal `put` with the same clipping ID, rank and media and the optional `recognizedText: true` marker. Older clients ignore the marker; updated Macs use it to offer the enriched plain text alongside the original formats.
+
+The macOS server's optional `-ocr-backfill` startup flag enables one pass over the live image revisions in History and Favorites. It requires `-ocr-vision`, `-ocr-classifier`, `-ocr-classifier-rules`, and `-ocr-classifier-words` with absolute paths, plus `-ocr-revision` to identify the helper and classifier configuration. Change the revision when helper or detector inputs change. The same revision resumes without processing completed images again, including images where no text was found.
+
+The pass streams original images in place and runs its subprocesses at nice 19. The default resource gates are a one-minute load average of at most 4 and at least 50 GiB free. Use `-ocr-max-load`, `-ocr-min-free-gib`, `-ocr-batch-size`, and `-ocr-item-interval` to configure those checks and the rate. Restart without `-ocr-backfill` to stop the pass without losing completed work. Sealed image sources are deferred by this runner; the summary counts them separately.
+
+Server recognition stores sealed annotations in the server's `ocr-v1` subdirectory, outside `/v1/logs`, without rewriting any client's log or copying its image. The original source revision must still win for its recognized text to count toward archive and web search. Sensitive recognized text is excluded from search. The archive response still returns the original `put`, so older clients can open the original clip and paste its media; the server annotations do not add locally searchable text to those clients.
+
 ## Credentials
 
 Clipping contents that look like credentials (`FlycutEngine/credential-rules.json`, gitleaks-style rules
