@@ -205,6 +205,17 @@ static BOOL ClippingOutranks(FlycutClipping *a, FlycutClipping *b)
 	return [[a clipId] compare:[b clipId]] == NSOrderedDescending;
 }
 
+-(void) persistUpdatedClipping:(FlycutClipping *)clipping
+{
+	int index = [self indexOfClippingIdenticalTo:clipping];
+	if ( index < 0 )
+		return;
+	[self delegateBeginUpdates];
+	[self.persistence store:self didSaveClipping:clipping];
+	[self delegateReloadClippingAtIndex:index];
+	[self delegateEndUpdates];
+}
+
 -(void) placeClippings:(NSArray *)clippings
 {
 	if ( [clippings count] == 0 )

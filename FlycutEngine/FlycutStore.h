@@ -118,6 +118,7 @@ typedef NS_ENUM(int, FlycutHistoryList) {
 // An existing clipping with the same id is replaced; with duplicates removed, of two equal clippings
 // the higher-ranked one stays, so every machine keeps the same one.
 -(void) placeClippings:(NSArray *)clippings;
+-(void) persistUpdatedClipping:(FlycutClipping *)clipping;
 -(int) indexOfClippingWithId:(NSString *)clipId;
 -(void) removeClippingsWithIds:(NSSet *)clipIds;
 // The user's delete: gone from every machine, not only from this list here.

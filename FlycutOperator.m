@@ -1019,6 +1019,52 @@
 	return favorites ? favoritesStore : [self primaryStore];
 }
 
+#ifdef FLYCUT_MAC
+-(FlycutClipping *)attachTranscription:(NSString *)transcription toClippingID:(NSString *)identifier expectedContents:(NSString *)expectedContents expectedItemsFingerprint:(NSString *)expectedItemsFingerprint
+{
+	NSString *text = [transcription stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if ( ![NSThread isMainThread] || disableStore || ![text length] || ![identifier length] || ![expectedItemsFingerprint length] )
+		return nil;
+
+	FlycutStore *history = [self primaryStore];
+	if ( !history )
+		return nil;
+	FlycutClipping *match = nil;
+	for ( FlycutStore *store in @[history, favoritesStore] ) {
+		int index = [store indexOfClippingWithId:identifier];
+		if ( index < 0 )
+			continue;
+		FlycutClipping *clip = [store clippingAtPosition:index];
+		if ( ![[clip contents] isEqualToString:expectedContents] || ![[clip itemsFingerprint] isEqualToString:expectedItemsFingerprint] )
+			continue;
+		if ( match && match != clip )
+			return nil;
+		match = clip;
+	}
+	if ( !match )
+		return nil;
+
+	NSString *contents = [NSString stringWithFormat:@"%@\n\nImage transcription:\n%@", expectedContents, text];
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	// A heading can defeat standalone detection or move a match past the scan limit.
+	if ( ![classifier isCredentialText:contents] ) {
+		if ( [classifier isCredentialClipping:match] || [classifier isCredentialText:text] )
+			return nil;
+		for ( NSString *line in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] )
+			if ( [classifier isCredentialText:line] )
+				return nil;
+	}
+
+	[[match retain] autorelease];
+	[match setContentsDescribeItems:NO];
+	[match setContents:contents];
+	[history persistUpdatedClipping:match];
+	[favoritesStore persistUpdatedClipping:match];
+	[self actionAfterListModification];
+	return match;
+}
+#endif
+
 -(NSArray *) clippingsInFavorites:(BOOL)favorites
 {
 	return [[self storeForFavorites:favorites] allClippings];

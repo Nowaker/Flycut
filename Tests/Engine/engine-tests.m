@@ -56,6 +56,9 @@ static void DetectorRules(void)
 	CHECK([detector rulesVersion] == 2, "rules version is 2, got %d", [detector rulesVersion]);
 	NSString *github = [@"ghp_" stringByAppendingString:@"Xk29fQ0aLmN3pR7sT1uV5wY8zB4cD6eF2gH0"];
 	CHECK([[detector credentialRuleInText:github] isEqualToString:@"github-token"], "a GitHub token is one");
+	NSString *transcriptionPrefix = @"Image (PNG)\n\nImage transcription:\n";
+	CHECK([[detector credentialRuleInText:[transcriptionPrefix stringByAppendingString:github]] isEqualToString:@"github-token"], "a provider token is detected in a headed transcription");
+	CHECK(![detector isCredential:[transcriptionPrefix stringByAppendingString:@"Tr0ub4dor&3xyz"]], "the standalone password heuristic does not cover a headed transcription");
 	CHECK([[detector titleForRule:@"github-token"] isEqualToString:@"GitHub token"], "GitHub token title");
 	CHECK([[detector credentialRuleInText:@"Tr0ub4dor&3xyz"] isEqualToString:@"password"], "a lone password-like word is a password");
 	CHECK([[detector titleForRule:@"password"] isEqualToString:@"password"], "password title");
@@ -373,6 +376,29 @@ static NSDictionary *Ref(int list, FlycutClipping *clipping)
 	return @{@"list": @(list), @"id": [clipping clipId], @"ts": @([clipping timestamp])};
 }
 
+static void UpdatedClippingPersistence(void)
+{
+	SECTION("in-place clipping updates persist without changing rank or restoring removed rows");
+	FlycutHistoryDB *db = NewHistoryDB(@"updated-clipping", @"updated-clipping");
+	FlycutStore *store = [[[FlycutStore alloc] init] autorelease];
+	store.persistenceListId = FlycutHistoryListClippings;
+	store.persistence = db;
+	[store addClipping:@"Original" ofType:@"public.utf8-plain-text" fromAppLocalizedName:nil fromAppBundleURL:nil atTimestamp:1];
+	FlycutClipping *original = [store clippingAtPosition:0];
+	double rank = original.rank;
+	[store addClipping:@"Newer" ofType:@"public.utf8-plain-text" fromAppLocalizedName:nil fromAppBundleURL:nil atTimestamp:2];
+	[original setContents:@"Updated"];
+	[store persistUpdatedClipping:original];
+	NSArray *rows = [db clippingsInList:FlycutHistoryListClippings withDisplayLength:40];
+	FlycutClipping *updated = [rows lastObject];
+	CHECK([rows count] == 2 && [[updated clipId] isEqualToString:[original clipId]] && updated.rank == rank && [[updated contents] isEqualToString:@"Updated"], "the database reflects new text at the original id and rank");
+
+	[store purgeClippingsWithIds:[NSSet setWithObject:[original clipId]]];
+	[store persistUpdatedClipping:original];
+	rows = [db clippingsInList:FlycutHistoryListClippings withDisplayLength:40];
+	CHECK([rows count] == 1 && [[[rows firstObject] contents] isEqualToString:@"Newer"], "persisting an old object does not resurrect a purged row");
+}
+
 static void DialogModel(void)
 {
 	SECTION("related-entries dialog model");
@@ -449,6 +475,7 @@ int main(int argc, const char *argv[])
 		[[NSFileManager defaultManager] createDirectoryAtPath:scratch withIntermediateDirectories:YES attributes:nil error:nil];
 		ClassPrecedence();
 		SyncClassesAndPurges();
+		UpdatedClippingPersistence();
 		DialogModel();
 		[[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];
 		printf("%d checks, %d failed\n", checks, failures);
