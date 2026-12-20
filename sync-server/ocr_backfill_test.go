@@ -95,19 +95,28 @@ func TestOCRBackfillPublishesOnlyClassifiedResults(t *testing.T) {
 	}
 }
 
-func TestOCRBackfillDefersSealedRepresentation(t *testing.T) {
-	s, _, _, put := ocrFixture(t)
+func TestOCRBackfillKeepsSealedRepresentationUnsearchable(t *testing.T) {
+	s, _, blob, put := ocrFixture(t)
+	data := s.web().sealer.sealData([]byte("synthetic image bytes"))
+	sealedAddress := address(string(data))
+	if err := os.WriteFile(filepath.Join(s.blobDir("mac-a"), sealedAddress), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	sealed := strings.Replace(put, `"t":"public.png"`, `"s":true,"t":"public.png"`, 1)
+	sealed = strings.Replace(sealed, blob, sealedAddress, 1)
 	ocrRequest(t, s, http.MethodPut, "/v1/logs/mac-a", sealed+"\n", http.StatusNoContent)
-	cfg := syntheticBackfillConfig(t, `printf 'should not run'`)
+	cfg := syntheticBackfillConfig(t, `printf 'hidden derivative'`)
 	hooks := syntheticBackfillHooks()
 	var status ocrBackfillStatus
 	hooks.Report = func(outcome ocrBackfillOutcome) { status = outcome.Status }
 	if err := s.runOCRBackfill(context.Background(), cfg, hooks); err != nil {
 		t.Fatal(err)
 	}
-	if status != ocrDeferredSealed {
-		t.Fatalf("outcome = %q, want sealed deferral", status)
+	if status != ocrPublished {
+		t.Fatalf("outcome = %q, want published", status)
+	}
+	if ocrSearch(t, s, "q=derivative").Matched != 0 {
+		t.Fatal("OCR from a sealed representation was searchable")
 	}
 }
 

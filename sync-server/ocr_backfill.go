@@ -40,7 +40,6 @@ type ocrBackfillStatus string
 const (
 	ocrPublished       ocrBackfillStatus = "published"
 	ocrComplete        ocrBackfillStatus = "already complete"
-	ocrDeferredSealed  ocrBackfillStatus = "deferred: sealed image requires authorized reader"
 	ocrStale           ocrBackfillStatus = "source changed"
 	ocrReadFailed      ocrBackfillStatus = "image read failed"
 	ocrRecognizeFailed ocrBackfillStatus = "recognition failed"
@@ -110,14 +109,16 @@ func (s *server) runOCRBackfill(ctx context.Context, cfg ocrBackfillConfig, hook
 			return err
 		}
 		if image, found := c.findOCRImage(""); found && machineName.MatchString(c.Machine) {
-			image.S = image.S || c.sealed()
 			jobs = append(jobs, ocrBackfillJob{c.ocrSource(), image})
 		}
 	}
-	// Group identical unsealed blobs with only one transient OCR result in memory.
+	// Group identical blobs with only one transient OCR result in memory.
 	sort.Slice(jobs, func(i, j int) bool {
 		if jobs[i].image.B != jobs[j].image.B {
 			return jobs[i].image.B < jobs[j].image.B
+		}
+		if jobs[i].image.S != jobs[j].image.S {
+			return !jobs[i].image.S
 		}
 		return jobs[i].source.Fingerprint < jobs[j].source.Fingerprint
 	})
@@ -131,7 +132,7 @@ func (s *server) runOCRBackfill(ctx context.Context, cfg ocrBackfillConfig, hook
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if run.cached.Blob != job.image.B {
+		if run.cached.Blob != job.image.B || run.cachedSealed != job.image.S {
 			run.cached = ocrResult{}
 		}
 		status := s.processOCRBackfillJob(ctx, job, &run)
@@ -143,10 +144,11 @@ func (s *server) runOCRBackfill(ctx context.Context, cfg ocrBackfillConfig, hook
 }
 
 type ocrBackfillRun struct {
-	cfg      ocrBackfillConfig
-	classify func(context.Context, string) (bool, error)
-	cached   ocrResult
-	nextItem time.Time
+	cfg          ocrBackfillConfig
+	classify     func(context.Context, string) (bool, error)
+	cached       ocrResult
+	cachedSealed bool
+	nextItem     time.Time
 }
 
 func (s *server) processOCRBackfillJob(ctx context.Context, job ocrBackfillJob, run *ocrBackfillRun) (status ocrBackfillStatus) {
@@ -158,9 +160,6 @@ func (s *server) processOCRBackfillJob(ctx context.Context, job ocrBackfillJob, 
 		if record.Config == run.cfg.Revision {
 			return ocrComplete
 		}
-	}
-	if job.image.S {
-		return ocrDeferredSealed
 	}
 	if err := waitOCRBackfill(ctx, time.Until(run.nextItem)); err != nil {
 		return ocrCanceled
@@ -183,6 +182,12 @@ func (s *server) processOCRBackfillJob(ctx context.Context, job ocrBackfillJob, 
 		if err != nil {
 			return ocrReadFailed
 		}
+		if job.image.S {
+			image, err = s.web().sealer.openData(image)
+			if err != nil {
+				return ocrReadFailed
+			}
+		}
 		text, err := recognizeOCRBackfill(itemCtx, run.cfg, image)
 		if err != nil {
 			return ocrRecognizeFailed
@@ -193,6 +198,7 @@ func (s *server) processOCRBackfillJob(ctx context.Context, job ocrBackfillJob, 
 			return ocrClassifyFailed
 		}
 		run.cached = ocrResult{Blob: job.image.B, Config: run.cfg.Revision, Text: text, Sensitive: sensitive}
+		run.cachedSealed = job.image.S
 	}
 	if itemCtx.Err() != nil {
 		return ocrCanceled
