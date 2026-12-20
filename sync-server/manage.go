@@ -344,6 +344,7 @@ func (s *server) writeWebEvents(events []map[string]any) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.web().index = nil
 	if err := s.appendLines(webMachine, lines); err != nil {
 		return err
 	}

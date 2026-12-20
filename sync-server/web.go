@@ -22,7 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -65,6 +65,7 @@ type webClipping struct {
 	text, trimmed                         string          // opened if sealed; trimmed of White_Space
 	cid, cls                              string          // a text clipping's content id and its classification, if any
 	event                                 json.RawMessage // the put event as stored in its log
+	ocr                                   atomic.Pointer[ocrSearchText]
 }
 
 func (c *webClipping) sealed() bool { return c.Enc != "" }
@@ -255,7 +256,6 @@ func buildIndex(logs []string, s *sealer) (*webIndex, error) {
 type webApp struct {
 	s        *server
 	sealer   *sealer
-	mu       sync.Mutex
 	index    *webIndex
 	auth     *webAuth
 	files    fs.FS
@@ -273,12 +273,16 @@ func (s *server) web() *webApp {
 }
 
 func (a *webApp) currentIndex() (*webIndex, error) {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	return a.currentIndexLocked()
+}
+
+func (a *webApp) currentIndexLocked() (*webIndex, error) {
 	signature, logs, err := a.s.logSignature()
 	if err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.index != nil && a.index.signature == signature {
 		return a.index, nil
 	}
@@ -287,6 +291,14 @@ func (a *webApp) currentIndex() (*webIndex, error) {
 		return nil, err
 	}
 	index.signature = signature
+	for _, c := range index.byKey {
+		if c.hasOCRImage() {
+			records, err := a.s.readOCR(c.ocrSource())
+			if err == nil {
+				a.projectOCR(index, c, records)
+			}
+		}
+	}
 	a.index = index
 	return index, nil
 }
@@ -449,6 +461,9 @@ func (c *webClipping) matches(words []string, machine string) bool {
 	haystack := strings.ToLower(c.App + "\n" + c.Machine)
 	if !c.credential() {
 		haystack += "\n" + strings.ToLower(c.text)
+		if ocr := c.ocr.Load(); ocr != nil && ocr.available() {
+			haystack += "\n" + ocr.text
+		}
 	}
 	for _, w := range words {
 		if !strings.Contains(haystack, w) {

@@ -220,6 +220,7 @@ func (s *server) append(w http.ResponseWriter, r *http.Request, machine string) 
 		http.Error(w, "offset mismatch", http.StatusConflict)
 		return
 	}
+	s.web().index = nil
 	if _, err := f.Write(body); err != nil {
 		http.Error(w, "cannot write log", http.StatusInternalServerError)
 		return
@@ -244,6 +245,7 @@ func (s *server) replace(w http.ResponseWriter, r *http.Request, machine string)
 		http.Error(w, "cannot write log", http.StatusInternalServerError)
 		return
 	}
+	s.web().index = nil
 	s.removeUnreferencedBlobs(machine, body)
 	s.scrubPurged(machine, purgesIn(body))
 	w.Header().Set("X-Log-Size", strconv.Itoa(len(body)))
@@ -305,6 +307,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8742", "comma-separated host:port to listen on: loopback or Tailscale addresses, or names resolving only to such")
 	dataDir := flag.String("data", "", "directory holding the logs")
 	tokenFile := flag.String("token-file", "", "file containing the bearer token clients must send")
+	ocr := addOCRBackfillFlags(flag.CommandLine)
 	flag.Parse()
 
 	if *dataDir == "" || *tokenFile == "" {
@@ -326,8 +329,13 @@ func main() {
 		log.Fatal(err)
 	}
 
+	store := &server{dir: *dataDir, token: token}
+	startOCR, err := ocr.prepare(store)
+	if err != nil {
+		log.Fatal(err)
+	}
 	srv := &http.Server{
-		Handler:           &server{dir: *dataDir, token: token},
+		Handler:           store,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	failed := make(chan error)
@@ -339,5 +347,6 @@ func main() {
 		go func() { failed <- srv.Serve(listener) }()
 	}
 	log.Printf("flycut-sync-server listening on %s, logs in %s", strings.Join(addrs, ", "), *dataDir)
+	startOCR()
 	log.Fatal(<-failed)
 }
