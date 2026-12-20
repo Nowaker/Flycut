@@ -24,14 +24,18 @@ func addOCRBackfillFlags(flags *flag.FlagSet) *ocrBackfillOptions {
 	o := &ocrBackfillOptions{cfg: defaultOCRBackfillConfig()}
 	o.cfg.BatchSize = 16
 	o.cfg.ItemTimeout = 60 * time.Second
-	flags.BoolVar(&o.cfg.Enabled, "ocr-backfill", false, "process existing images locally on macOS")
+	o.cfg.Video = ocrVideoSampler{InputBytes: 64 << 20, OutputBytes: 32 << 20, Pixels: 16_777_216, Frames: 12, ScanDuration: 20 * time.Second, Timeout: 20 * time.Second}
+	flags.BoolVar(&o.cfg.Enabled, "ocr-backfill", false, "process existing media locally on macOS")
+	flags.StringVar(&o.cfg.Video.FFmpeg, "ocr-video-ffmpeg", "", "absolute path to FFmpeg; enables inline MOV/MP4 backfill")
+	flags.DurationVar(&o.cfg.Video.ScanDuration, "ocr-video-scan-duration", o.cfg.Video.ScanDuration, "maximum video timeline to scan")
+	flags.IntVar(&o.cfg.Video.Frames, "ocr-video-max-frames", o.cfg.Video.Frames, "maximum video frames sampled before deduplication")
 	flags.StringVar(&o.cfg.Revision, "ocr-revision", "", "completion namespace; change when helper or classifier inputs change")
 	flags.StringVar(&o.cfg.Helper, "ocr-vision", "", "absolute path to FlycutVisionWorker")
 	flags.StringVar(&o.classifier, "ocr-classifier", "", "absolute path to FlycutOCRClassification")
 	flags.StringVar(&o.rules, "ocr-classifier-rules", "", "absolute path to FlyCut credential rules")
 	flags.StringVar(&o.wordList, "ocr-classifier-words", "", "absolute path to FlyCut credential word list")
 	flags.IntVar(&o.cfg.BatchSize, "ocr-batch-size", o.cfg.BatchSize, "maximum revisions between resource checks")
-	flags.DurationVar(&o.cfg.ItemInterval, "ocr-item-interval", o.cfg.ItemInterval, "minimum time between image recognition jobs")
+	flags.DurationVar(&o.cfg.ItemInterval, "ocr-item-interval", o.cfg.ItemInterval, "minimum time between recognition jobs")
 	flags.Float64Var(&o.maxLoad, "ocr-max-load", 4, "pause backfill above this one-minute load average")
 	flags.Float64Var(&o.minDiskGiB, "ocr-min-free-gib", 50, "pause backfill below this free disk space")
 	return o
@@ -48,6 +52,11 @@ func (o *ocrBackfillOptions) prepare(s *server) (func(), error) {
 	for _, path := range []string{o.cfg.Helper, o.classifier, o.rules, o.wordList} {
 		if !filepath.IsAbs(path) || !regularFile(path) {
 			return nil, errors.New("OCR backfill requires existing absolute paths for both helpers and both classifier files")
+		}
+	}
+	if video := o.cfg.Video; video.FFmpeg != "" {
+		if _, err := exec.LookPath(video.FFmpeg); !video.valid() || err != nil {
+			return nil, errors.New("video OCR requires an absolute FFmpeg executable and valid sampling limits")
 		}
 	}
 	// Lower only the OCR child priority, not the HTTP server's.

@@ -12,6 +12,7 @@ import (
 var ocrBackfillRunning atomic.Bool
 
 type ocrBackfillConfig struct {
+	Video        ocrVideoSampler
 	Enabled      bool
 	Revision     string // Change when helper settings, implementation or detector rules change.
 	Helper       string
@@ -38,6 +39,7 @@ type ocrBackfillHooks struct {
 type ocrBackfillStatus string
 
 const (
+	ocrDeferredVideo   ocrBackfillStatus = "deferred: sealed video"
 	ocrPublished       ocrBackfillStatus = "published"
 	ocrComplete        ocrBackfillStatus = "already complete"
 	ocrStale           ocrBackfillStatus = "source changed"
@@ -69,6 +71,9 @@ func (s *server) runOCRBackfill(ctx context.Context, cfg ocrBackfillConfig, hook
 	if cfg.Revision == "" || !filepath.IsAbs(cfg.Helper) || cfg.BatchSize <= 0 || cfg.ItemInterval <= 0 ||
 		cfg.LoadRetry <= 0 || cfg.ItemTimeout <= 0 || hooks.LoadOK == nil || hooks.Classify == nil {
 		return errors.New("OCR backfill requires a revision, absolute helper path, positive limits, load gate and credential classifier")
+	}
+	if cfg.Video.FFmpeg != "" && !cfg.Video.valid() {
+		return errors.New("invalid video OCR sampler settings")
 	}
 	if !ocrBackfillRunning.CompareAndSwap(false, true) {
 		return errors.New("OCR backfill is already running")
@@ -108,8 +113,11 @@ func (s *server) runOCRBackfill(ctx context.Context, cfg ocrBackfillConfig, hook
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if image, found := c.findOCRImage(""); found && machineName.MatchString(c.Machine) {
-			jobs = append(jobs, ocrBackfillJob{c.ocrSource(), image})
+		if media, found := c.findOCRMedia(cfg.Video.FFmpeg != ""); found && machineName.MatchString(c.Machine) {
+			if isOCRVideoType(media.T) && c.sealed() {
+				media.S = true
+			}
+			jobs = append(jobs, ocrBackfillJob{c.ocrSource(), media})
 		}
 	}
 	// Group identical blobs with only one transient OCR result in memory.
@@ -132,7 +140,7 @@ func (s *server) runOCRBackfill(ctx context.Context, cfg ocrBackfillConfig, hook
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if run.cached.Blob != job.image.B || run.cachedSealed != job.image.S {
+		if isOCRVideoType(job.image.T) || run.cached.Config != cfg.Revision || run.cached.Blob != job.image.B || run.cachedSealed != job.image.S {
 			run.cached = ocrResult{}
 		}
 		status := s.processOCRBackfillJob(ctx, job, &run)
@@ -152,12 +160,20 @@ type ocrBackfillRun struct {
 }
 
 func (s *server) processOCRBackfillJob(ctx context.Context, job ocrBackfillJob, run *ocrBackfillRun) (status ocrBackfillStatus) {
+	revision := run.cfg.Revision
+	video := isOCRVideoType(job.image.T)
+	if video {
+		if job.image.S {
+			return ocrDeferredVideo
+		}
+		revision = run.cfg.videoRevision()
+	}
 	records, err := s.readOCR(job.source)
 	if err != nil {
 		return ocrStateFailed
 	}
 	for _, record := range records {
-		if record.Config == run.cfg.Revision {
+		if record.Blob == job.image.B && record.Config == revision {
 			return ocrComplete
 		}
 	}
@@ -177,7 +193,13 @@ func (s *server) processOCRBackfillJob(ctx context.Context, job ocrBackfillJob, 
 			}
 		}
 	}()
-	if run.cached.Blob == "" {
+	if video {
+		result, failure := s.recognizeBackfillVideo(itemCtx, job, run)
+		if failure != "" {
+			return failure
+		}
+		run.cached = ocrResult{Blob: job.image.B, Config: revision, Text: result.Text, Sensitive: result.Sensitive}
+	} else if run.cached.Blob == "" {
 		image, err := readOCRBackfillImage(filepath.Join(s.blobDir(job.source.Machine), job.image.B), job.image.B)
 		if err != nil {
 			return ocrReadFailed

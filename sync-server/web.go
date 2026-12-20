@@ -292,7 +292,7 @@ func (a *webApp) currentIndexLocked() (*webIndex, error) {
 	}
 	index.signature = signature
 	for _, c := range index.byKey {
-		if c.hasOCRImage() {
+			if c.hasOCRMedia() {
 			records, err := a.s.readOCR(c.ocrSource())
 			if err == nil {
 				a.projectOCR(index, c, records)

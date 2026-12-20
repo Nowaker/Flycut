@@ -40,10 +40,7 @@ var (
 // sample reads a verified, immutable MOV/MP4 from offset zero. The caller keeps
 // ownership of source and must not use its shared file offset until we return.
 func (s ocrVideoSampler) sample(ctx context.Context, source *os.File) ([]ocrVideoFrame, error) {
-	if !filepath.IsAbs(s.FFmpeg) || source == nil ||
-		s.InputBytes <= 0 || s.InputBytes > 64<<20 || s.OutputBytes <= 0 || s.OutputBytes > 64<<20 ||
-		s.Pixels <= 0 || s.Pixels > 16_777_216 || s.Frames <= 0 || s.Frames > 128 ||
-		s.ScanDuration < time.Microsecond || s.ScanDuration > time.Minute || s.Timeout <= 0 || s.Timeout > time.Minute {
+	if source == nil || !s.valid() {
 		return nil, errVideoSampleInput
 	}
 	if err := ctx.Err(); err != nil {
@@ -59,7 +56,7 @@ func (s ocrVideoSampler) sample(ctx context.Context, source *os.File) ([]ocrVide
 	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
 	filter := fmt.Sprintf(`setpts=PTS-STARTPTS,trim=end=%.6f,select=isnan(prev_selected_t)+gte(t-prev_selected_t\,2)+gt(scene\,0.30)*gte(t-prev_selected_t\,0.25),format=rgb24,settb=1/1000000,showinfo=checksum=0`, s.ScanDuration.Seconds())
-	cmd := exec.CommandContext(ctx, s.FFmpeg,
+	cmd := exec.CommandContext(ctx, "/usr/bin/nice", "-n", "19", s.FFmpeg,
 		"-hide_banner", "-nostats", "-nostdin", "-loglevel", "level+info", "-xerror",
 		"-max_alloc", "134217728", "-filter_threads", "1", "-threads", "1",
 		"-protocol_whitelist", "fd", "-format_whitelist", "mov", "-f", "mov",
@@ -85,6 +82,13 @@ func (s ocrVideoSampler) sample(ctx context.Context, source *os.File) ([]ocrVide
 		return nil, errVideoSampleDecode
 	}
 	return s.pairFrames(ctx, stdout.buffer.Bytes(), stderr.buffer.Bytes())
+}
+
+func (s ocrVideoSampler) valid() bool {
+	return filepath.IsAbs(s.FFmpeg) && s.InputBytes > 0 && s.InputBytes <= 64<<20 &&
+		s.OutputBytes > 0 && s.OutputBytes <= 64<<20 && s.Pixels > 0 && s.Pixels <= 16_777_216 &&
+		s.Frames > 0 && s.Frames <= 128 && s.ScanDuration >= time.Microsecond && s.ScanDuration <= time.Minute &&
+		s.Timeout > 0 && s.Timeout <= time.Minute
 }
 
 type videoSampleBuffer struct {

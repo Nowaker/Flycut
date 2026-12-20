@@ -51,19 +51,26 @@ func regularFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func (c *webClipping) findOCRImage(address string) (representation, bool) {
+func (c *webClipping) findOCRMedia(videoEnabled bool) (representation, bool) {
+	var video representation
 	for _, item := range c.Items {
 		for _, rep := range item {
-			if isImageType(rep.T) && blobName.MatchString(rep.B) && (address == "" || rep.B == address) {
+			if !blobName.MatchString(rep.B) {
+				continue
+			}
+			if isImageType(rep.T) {
 				return rep, true
+			}
+			if videoEnabled && video.B == "" && isOCRVideoType(rep.T) {
+				video = rep
 			}
 		}
 	}
-	return representation{}, false
+	return video, video.B != ""
 }
 
-func (c *webClipping) hasOCRImage() bool {
-	_, ok := c.findOCRImage("")
+func (c *webClipping) hasOCRMedia() bool {
+	_, ok := c.findOCRMedia(true)
 	return ok && machineName.MatchString(c.Machine)
 }
 
@@ -93,8 +100,8 @@ func (a *webApp) projectOCR(index *webIndex, c *webClipping, records []ocrRecord
 		return
 	}
 	r := records[len(records)-1]
-	rep, found := c.findOCRImage(r.Blob)
-	if !found || rep.S || r.Sensitive || r.Enc == "" {
+	rep, found := c.findOCRMedia(true)
+	if !found || rep.B != r.Blob || rep.S || r.Sensitive || r.Enc == "" {
 		return
 	}
 	text, err := a.sealer.open(r.Enc)
@@ -121,8 +128,8 @@ func (s *server) publishOCR(source ocrSource, result ocrResult) (bool, error) {
 	if c == nil || !machineName.MatchString(c.Machine) || c.ocrSource() != source {
 		return false, errOCRSourceChanged
 	}
-	rep, found := c.findOCRImage(result.Blob)
-	if !found || !regularFile(filepath.Join(s.blobDir(c.Machine), rep.B)) {
+	rep, found := c.findOCRMedia(true)
+	if !found || rep.B != result.Blob || !regularFile(filepath.Join(s.blobDir(c.Machine), rep.B)) {
 		return false, errOCRSourceChanged
 	}
 	records, err := s.readOCR(source)
