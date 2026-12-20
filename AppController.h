@@ -22,6 +22,8 @@
 #import "SGHotKey.h"
 
 @class SGHotKey;
+@class FlycutVisionJob;
+@class FlycutRecognitionRequest;
 
 @interface AppController : NSObject <NSMenuDelegate, NSApplicationDelegate, FlycutStoreDelegate, FlycutOperatorDelegate, BezelWindowDelegate, HistoryPanelDelegate> {
     BezelWindow					*bezel;
@@ -87,6 +89,16 @@
     int jcDisplayNum;
 	BOOL needBezelUpdate;
 	BOOL needMenuUpdate;
+
+	// Reading text in copied images: one image at a time, the rest waiting in order.
+	NSMutableArray *recognitionQueue;
+	FlycutRecognitionRequest *currentRecognition;
+	FlycutVisionJob *currentRecognitionJob;
+	NSUInteger recognitionGeneration;
+	NSMutableDictionary *recognitionResults;
+	NSMutableArray *recognitionResultOrder;
+	NSMenuItem *cancelRecognitionMenuItem;
+	NSTimer *recognitionIndicatorTimer;
 }
 
 + (BOOL)isAppSandboxed;

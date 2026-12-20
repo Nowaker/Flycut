@@ -10,7 +10,7 @@
 #import <sqlite3.h>
 #import <sys/stat.h>
 
-static const int kSchemaVersion = 4;
+static const int kSchemaVersion = 5;
 
 @implementation FlycutHistoryDB {
 	sqlite3 *db;
@@ -138,9 +138,19 @@ static const int kSchemaVersion = 4;
 			&& [self exec:@"CREATE TABLE credential_class (cid TEXT PRIMARY KEY, cls TEXT NOT NULL, at INTEGER NOT NULL, machine TEXT NOT NULL)"]
 			&& [self exec:@"CREATE TABLE credential_remembered (cid TEXT PRIMARY KEY, rule TEXT NOT NULL)"]
 			&& [self exec:@"CREATE TABLE sync_purge (list INTEGER NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (list, id))"]
-			&& [self exec:[NSString stringWithFormat:@"PRAGMA user_version = %d", kSchemaVersion]]
+			&& [self exec:@"PRAGMA user_version = 4"]
 			&& [self exec:@"COMMIT"];
 		if ( !created ) {
+			[self exec:@"ROLLBACK"];
+			return NO;
+		}
+	}
+	if ( [self schemaVersion] < 5 ) {
+		BOOL added = [self exec:@"BEGIN"]
+			&& [self exec:@"ALTER TABLE clips ADD COLUMN recognized_text INTEGER NOT NULL DEFAULT 0"]
+			&& [self exec:[NSString stringWithFormat:@"PRAGMA user_version = %d", kSchemaVersion]]
+			&& [self exec:@"COMMIT"];
+		if ( !added ) {
 			[self exec:@"ROLLBACK"];
 			return NO;
 		}
@@ -159,7 +169,7 @@ static const int kSchemaVersion = 4;
 
 -(BOOL) prepareStatements
 {
-	return [self prepare:"INSERT OR REPLACE INTO clips (list, id, rank, contents, type, app_name, app_bundle_path, timestamp, items, described) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" into:&saveStatement]
+	return [self prepare:"INSERT OR REPLACE INTO clips (list, id, rank, contents, type, app_name, app_bundle_path, timestamp, items, described, recognized_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" into:&saveStatement]
 		&& [self prepare:"DELETE FROM clips WHERE list = ? AND id = ?" into:&removeStatement]
 		&& [self prepare:"DELETE FROM clips WHERE list = ?" into:&clearStatement];
 }
@@ -218,6 +228,7 @@ static NSArray *ItemsFromJSON(NSString *json)
 	sqlite3_bind_int64(saveStatement, 8, [clipping timestamp]);
 	bindString(saveStatement, 9, ItemsJSON([clipping items]));
 	sqlite3_bind_int(saveStatement, 10, [clipping contentsDescribeItems] ? 1 : 0);
+	sqlite3_bind_int(saveStatement, 11, [clipping hasRecognizedText] ? 1 : 0);
 	[self step:saveStatement];
 }
 
@@ -231,7 +242,7 @@ static NSArray *ItemsFromJSON(NSString *json)
 {
 	NSMutableArray *clippings = [NSMutableArray array];
 	sqlite3_stmt *statement = NULL;
-	if ( ![self prepare:"SELECT id, rank, contents, type, app_name, app_bundle_path, timestamp, items, described FROM clips WHERE list = ? ORDER BY rank DESC" into:&statement] )
+	if ( ![self prepare:"SELECT id, rank, contents, type, app_name, app_bundle_path, timestamp, items, described, recognized_text FROM clips WHERE list = ? ORDER BY rank DESC" into:&statement] )
 		return clippings;
 
 	sqlite3_bind_int(statement, 1, list);
@@ -246,6 +257,7 @@ static NSArray *ItemsFromJSON(NSString *json)
 		[clipping setRank:sqlite3_column_double(statement, 1)];
 		[clipping setItems:ItemsFromJSON(columnString(statement, 7))];
 		[clipping setContentsDescribeItems:sqlite3_column_int(statement, 8) != 0];
+		[clipping setHasRecognizedText:sqlite3_column_int(statement, 9) != 0];
 		[clippings addObject:clipping];
 		[clipping release];
 	}

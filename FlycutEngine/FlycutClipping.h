@@ -45,6 +45,7 @@ typedef NS_ENUM(int, FlycutCredentialState) {
     NSUInteger credentialGeneration;
     NSArray * clipItems;
     BOOL clipContentsDescribeItems;
+    BOOL clipHasRecognizedText;
 }
 
 // The pasteboard items the clipping was copied with, each an array of representations
@@ -56,6 +57,7 @@ typedef NS_ENUM(int, FlycutCredentialState) {
 @property (nonatomic, assign) NSUInteger credentialGeneration;
 // The contents describe the items ("[image: PNG, 1920×1080, 1.2 MB]") because they have no text.
 @property (nonatomic, assign) BOOL contentsDescribeItems;
+@property (nonatomic, assign) BOOL hasRecognizedText;
 
 // Identifies the items' data: equal for two copies of the same data, empty without items.
 -(NSString *) itemsFingerprint;

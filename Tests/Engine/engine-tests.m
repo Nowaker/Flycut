@@ -388,10 +388,12 @@ static void UpdatedClippingPersistence(void)
 	double rank = original.rank;
 	[store addClipping:@"Newer" ofType:@"public.utf8-plain-text" fromAppLocalizedName:nil fromAppBundleURL:nil atTimestamp:2];
 	[original setContents:@"Updated"];
+	[original setHasRecognizedText:YES];
 	[store persistUpdatedClipping:original];
 	NSArray *rows = [db clippingsInList:FlycutHistoryListClippings withDisplayLength:40];
 	FlycutClipping *updated = [rows lastObject];
 	CHECK([rows count] == 2 && [[updated clipId] isEqualToString:[original clipId]] && updated.rank == rank && [[updated contents] isEqualToString:@"Updated"], "the database reflects new text at the original id and rank");
+	CHECK(updated.hasRecognizedText && ![[rows firstObject] hasRecognizedText], "only the OCR clipping persists its recognized-text marker");
 
 	[store purgeClippingsWithIds:[NSSet setWithObject:[original clipId]]];
 	[store persistUpdatedClipping:original];

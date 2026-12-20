@@ -259,6 +259,8 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[event setObject:@YES forKey:@"described"];
 	else
 		[event setObject:[classifier contentIdOfText:[clipping contents]] forKey:@"cid"];
+	if ( [clipping hasRecognizedText] )
+		[event setObject:@YES forKey:@"recognizedText"];
 	NSArray *items = [self eventItemsForClipping:clipping sealed:[self eventNeedsSealing:event]];
 	if ( [items count] )
 		[event setObject:items forKey:@"items"];
@@ -712,6 +714,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[clipping setRank:[[event objectForKey:@"rank"] doubleValue]];
 		[clipping setItems:items];
 		[clipping setContentsDescribeItems:[[event objectForKey:@"described"] boolValue]];
+		[clipping setHasRecognizedText:[[event objectForKey:@"recognizedText"] isEqual:@YES]];
 		[pendingChanges[list] setObject:clipping forKey:clipId];
 		[clipping release];
 		return FlycutEventApplied;

@@ -15,6 +15,7 @@
 @implementation FlycutClipping
 
 @synthesize items = clipItems, contentsDescribeItems = clipContentsDescribeItems;
+@synthesize hasRecognizedText = clipHasRecognizedText;
 @synthesize credentialRule, credentialGeneration;
 
 -(id) init
@@ -82,6 +83,7 @@
     clipContents = newContents;
     [old release];
     credentialState = FlycutCredentialUnknown;
+    clipHasRecognizedText = NO;
     if ( newDisplayLength  > 0 ) {
         clipDisplayLength = newDisplayLength;
     }
@@ -95,6 +97,7 @@
     clipContents = newContents;
     [old release];
     credentialState = FlycutCredentialUnknown;
+    clipHasRecognizedText = NO;
     [self resetDisplayString];
 }
 

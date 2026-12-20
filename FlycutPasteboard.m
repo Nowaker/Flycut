@@ -292,6 +292,7 @@ static NSArray *RichItems(NSArray *items, NSString **laidOut)
 
 @implementation FlycutPasteboardCapture {
 	BOOL droppedRepresentations;
+	BOOL skippedUnsavedFlavors;
 }
 
 @synthesize items, types, text, itemsDescription, primaryType, onlyPlainText, richItems, richText;
@@ -336,6 +337,7 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 
 	NSMutableArray *items = [NSMutableArray array];
 	NSMutableArray *offered = [NSMutableArray array];
+	BOOL skippedUnsaved = NO;
 	for ( ItemCount index = 1; index <= count; index++ ) {
 		PasteboardItemID itemId = 0;
 		CFArrayRef flavors = NULL;
@@ -349,8 +351,10 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 			PasteboardGetItemFlavorFlags(pasteboard, itemId, (CFStringRef)flavor, &flags);
 			// A flavor the copying app promised is read, which makes the app provide it, as pasting would;
 			// one macOS would only make by translating another is left out.
-			if ( flags & (kPasteboardFlavorSystemTranslated | kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved) )
+			if ( flags & (kPasteboardFlavorSystemTranslated | kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved) ) {
+				skippedUnsaved |= (flags & (kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved)) != 0;
 				continue;
+			}
 			CFDataRef data = NULL;
 			if ( PasteboardCopyItemFlavorData(pasteboard, itemId, (CFStringRef)flavor, &data) == noErr && data ) {
 				[item addObject:@{@"t": flavor, @"d": (NSData *)data}];
@@ -370,6 +374,7 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 	capture->text = [TextOfItems(items) retain];
 	capture->itemsDescription = [FlycutDescribePasteboardItems(items) retain];
 	capture->droppedRepresentations = DropRepresentationsBeyond(items, sizeLimit);
+	capture->skippedUnsavedFlavors = skippedUnsaved;
 	capture->items = [items retain];
 
 	BOOL plain = [items count] == 1;
@@ -423,6 +428,25 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 	return richItems && WriteItems(richItems, ^NSData *(NSDictionary *representation) { return [representation objectForKey:@"d"]; }, pasteboard);
 }
 
+-(NSData *) recognizableImageData
+{
+	NSData *image = nil;
+	for ( NSArray *item in items )
+		for ( NSDictionary *representation in item ) {
+			NSString *type = [representation objectForKey:@"t"];
+			if ( IsPrivacyMarkerType(type) || TypeConformsTo(type, @"public.file-url") )
+				return nil;
+			if ( !image && TypeConformsTo(type, @"public.image") )
+				image = [representation objectForKey:@"d"];
+		}
+	return image;
+}
+
+-(BOOL) rewritableWithoutLoss
+{
+	return !droppedRepresentations && !skippedUnsavedFlavors;
+}
+
 -(void) dealloc
 {
 	[items release];
@@ -439,12 +463,51 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 
 #pragma mark Pasting
 
-BOOL FlycutWriteClippingItems(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard)
+// The text as a plain-text representation of the type, encoded the way TextOfRepresentation reads it back.
+static NSDictionary *PlainTextRepresentation(NSString *type, NSString *text)
 {
-	return WriteItems([clipping items], ^NSData *(NSDictionary *representation) { return [store dataAtAddress:[representation objectForKey:@"b"]]; }, pasteboard);
+	NSStringEncoding encoding = [type isEqualToString:kUTF16Text] ? NSUTF16LittleEndianStringEncoding
+		: [type isEqualToString:kUTF16ExternalText] ? NSUTF16StringEncoding
+		: [type isEqualToString:kMacRomanText] ? NSMacOSRomanStringEncoding : NSUTF8StringEncoding;
+	return @{@"t": type, @"d": [text dataUsingEncoding:encoding allowLossyConversion:YES]};
 }
 
-BOOL FlycutWriteClippingItemsWithRichFormats(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard)
+// Puts offeredText in the items as their only plain text. It takes the place of every plain-text representation
+// of the first item that had any (the other items' plain text is dropped, being part of the old text), or joins the
+// image's item when there was none. It is always written as UTF-8 and as UTF-16 too: a flavor left out is one macOS
+// makes up when asked, from the RTF or HTML if there is any, which would hand that app the old text.
+static void OfferText(NSArray *loaded, NSString *offeredText)
+{
+	NSMutableArray *target = nil;
+	for ( NSMutableArray *item in loaded ) {
+		NSIndexSet *plain = [item indexesOfObjectsPassingTest:^BOOL(NSDictionary *representation, NSUInteger index, BOOL *stop) {
+			return IsPlainTextType([representation objectForKey:@"t"]);
+		}];
+		if ( ![plain count] )
+			continue;
+		if ( target ) {
+			[item removeObjectsAtIndexes:plain];
+			continue;
+		}
+		target = item;
+		[plain enumerateIndexesUsingBlock:^(NSUInteger index, BOOL *stop) {
+			[item replaceObjectAtIndex:index withObject:PlainTextRepresentation([[item objectAtIndex:index] objectForKey:@"t"], offeredText)];
+		}];
+	}
+	for ( NSMutableArray *item in loaded )
+		if ( !target && [item indexOfObjectPassingTest:^BOOL(NSDictionary *representation, NSUInteger index, BOOL *stop) {
+			return TypeConformsTo([representation objectForKey:@"t"], @"public.image");
+		}] != NSNotFound )
+			target = item;
+	for ( NSString *type in @[kUTF8Text, kUTF16ExternalText] )
+		if ( target && [target indexOfObjectPassingTest:^BOOL(NSDictionary *representation, NSUInteger index, BOOL *stop) {
+			return [[representation objectForKey:@"t"] isEqualToString:type];
+		}] == NSNotFound )
+			[target addObject:PlainTextRepresentation(type, offeredText)];
+}
+
+// The clipping's items with their data, {"t", "d"}, as the clipping stored them.
+static NSArray *LoadedItems(FlycutClipping *clipping, FlycutBlobStore *store)
 {
 	NSMutableArray *loaded = [NSMutableArray array];
 	for ( NSArray *item in [clipping items] ) {
@@ -457,10 +520,38 @@ BOOL FlycutWriteClippingItemsWithRichFormats(FlycutClipping *clipping, FlycutBlo
 		if ( [representations count] )
 			[loaded addObject:representations];
 	}
-	return WriteItems(RichItems(loaded, NULL) ?: loaded, ^NSData *(NSDictionary *representation) { return [representation objectForKey:@"d"]; }, pasteboard);
+	return loaded;
+}
+
+static BOOL WriteItemsIfUnchanged(NSArray *items, NSData *(^dataOf)(NSDictionary *representation), NSInteger expectedChangeCount, NSPasteboard *pasteboard);
+
+BOOL FlycutWriteClippingItemsOfferingText(FlycutClipping *clipping, FlycutBlobStore *store, NSString *offeredText, BOOL richFormats,
+										  NSInteger expectedChangeCount, NSPasteboard *pasteboard)
+{
+	NSArray *loaded = LoadedItems(clipping, store);
+	if ( [offeredText length] )
+		OfferText(loaded, offeredText);
+	NSArray *written = richFormats ? (RichItems(loaded, NULL) ?: loaded) : loaded;
+	return WriteItemsIfUnchanged(written, ^NSData *(NSDictionary *representation) { return [representation objectForKey:@"d"]; }, expectedChangeCount, pasteboard);
+}
+
+BOOL FlycutWriteClippingItems(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard)
+{
+	return FlycutWriteClippingItemsOfferingText(clipping, store, nil, NO, NSNotFound, pasteboard);
+}
+
+BOOL FlycutWriteClippingItemsWithRichFormats(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard)
+{
+	return FlycutWriteClippingItemsOfferingText(clipping, store, nil, YES, NSNotFound, pasteboard);
 }
 
 static BOOL WriteItems(NSArray *items, NSData *(^dataOf)(NSDictionary *representation), NSPasteboard *pasteboard)
+{
+	return WriteItemsIfUnchanged(items, dataOf, NSNotFound, pasteboard);
+}
+
+// The data is all read before the change count is compared, so nothing slow sits between that check and the write.
+static BOOL WriteItemsIfUnchanged(NSArray *items, NSData *(^dataOf)(NSDictionary *representation), NSInteger expectedChangeCount, NSPasteboard *pasteboard)
 {
 	NSMutableArray *objects = [NSMutableArray array];
 	for ( NSArray *item in items ) {
@@ -474,6 +565,8 @@ static BOOL WriteItems(NSArray *items, NSData *(^dataOf)(NSDictionary *represent
 			[objects addObject:pasteboardItem];
 	}
 	if ( [objects count] == 0 )
+		return NO;
+	if ( expectedChangeCount != NSNotFound && [pasteboard changeCount] != expectedChangeCount )
 		return NO;
 	[pasteboard clearContents];
 	return [pasteboard writeObjects:objects];

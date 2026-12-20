@@ -1058,6 +1058,7 @@
 	[[match retain] autorelease];
 	[match setContentsDescribeItems:NO];
 	[match setContents:contents];
+	[match setHasRecognizedText:YES];
 	[history persistUpdatedClipping:match];
 	[favoritesStore persistUpdatedClipping:match];
 	[self actionAfterListModification];

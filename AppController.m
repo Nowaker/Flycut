@@ -21,6 +21,8 @@
 #import "RelatedChoicesWindow.h"
 #import "FlycutPasteboard.h"
 #import "FlycutRichClipboard.h"
+#import "TextRecognition/FlycutVisionRunner.h"
+#import "UKPrefsPanel/UKPrefsPanel.h"
 #import "SGHotKey.h"
 #import "SGHotKeyCenter.h"
 #import "SRRecorderCell.h"
@@ -32,6 +34,37 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <Carbon/Carbon.h>
+
+static const NSTimeInterval TextRecognitionTimeout = 60;
+static const NSUInteger TextRecognitionWaitingLimit = 8;
+static const NSUInteger TextRecognitionRememberedResults = 32;
+
+static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
+
+// One copied image waiting for its text, and the clippings to give the text to. The image is read from
+// the blob store (address) when its turn comes, so a waiting image takes no memory.
+@interface FlycutRecognitionRequest : NSObject
+@property (nonatomic, copy) NSString *address;
+// {"id", "contents", "fingerprint": the clipping as captured; "changeCount": the clipboard's then;
+// "rewritable": the clipboard can be written back from the clipping without losing anything}
+@property (nonatomic, retain) NSMutableArray *targets;
+@property (nonatomic, copy) NSString *level;
+@property (nonatomic, copy) NSString *languages;
+@property (nonatomic, assign) BOOL retried;
+@end
+
+@implementation FlycutRecognitionRequest
+@synthesize address, targets, level, languages, retried;
+
+-(void) dealloc
+{
+	[address release];
+	[targets release];
+	[level release];
+	[languages release];
+	[super dealloc];
+}
+@end
 
 @implementation AppController
 
@@ -92,6 +125,11 @@
         @"syncServerEnabled",
         [NSNumber numberWithBool:YES],
         @"richClipboardFormats",
+        @YES, @"recognizeImageText",
+        @0, @"textRecognitionLevel",
+        DefaultTextRecognitionLanguages, @"textRecognitionLanguages",
+        @YES, @"animateIconWhileRecognizing",
+        @NO, @"addRecognizedTextToClipboard",
         nil]];
 
 	/* For testing, the ability to force initial values of the sync settings:
@@ -117,6 +155,11 @@
                          @"suppressAccessibilityAlert",
                          @"mainHotkeyPopup",
                          @"richClipboardFormats",
+                         @"recognizeImageText",
+                         @"textRecognitionLevel",
+                         @"textRecognitionLanguages",
+                         @"animateIconWhileRecognizing",
+                         @"addRecognizedTextToClipboard",
                         ];
 	[settingsSyncList retain];
 
@@ -189,6 +232,10 @@
 - (void)awakeFromNib
 {
 	[self buildAppearancesPreferencePanel];
+	[self buildTextRecognitionPreferencePane];
+	recognitionQueue = [[NSMutableArray alloc] init];
+	recognitionResults = [[NSMutableDictionary alloc] init];
+	recognitionResultOrder = [[NSMutableArray alloc] init];
 
 	// Initialize the FlycutOperator
 	flycutOperator = [[FlycutOperator alloc] init];
@@ -240,6 +287,12 @@
     NSInteger webHistoryIndex = [jcMenu indexOfItemWithTarget:self andAction:@selector(openWebHistory:)];
     [jcMenu insertItem:historyWindowMenuItem atIndex:webHistoryIndex >= 0 ? webHistoryIndex : [jcMenu numberOfItems]];
     [self updateHistoryWindowMenuItemShortcut];
+    // Shown only while images are being read; hidden, it still counts among the base items.
+    cancelRecognitionMenuItem = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(cancelTextRecognition:) keyEquivalent:@""];
+    [cancelRecognitionMenuItem setTarget:self];
+    [cancelRecognitionMenuItem setHidden:YES];
+    NSInteger clearIndex = [jcMenu indexOfItemWithTarget:self andAction:@selector(clearClippingList:)];
+    [jcMenu insertItem:cancelRecognitionMenuItem atIndex:clearIndex >= 0 ? clearIndex : [jcMenu numberOfItems]];
     jcMenuBaseItemsCount = [[[[jcMenu itemArray] reverseObjectEnumerator] allObjects] count];
     [statusItem setEnabled:YES];
 
@@ -847,6 +900,116 @@
 	}
 }
 
+-(NSBox*) preferencePanelTextFieldRowForText:(NSString*)title placeholder:(NSString*)placeholder frameMaxY:(int)frameMaxY binding:(NSString*)keyPath action:(SEL)action
+{
+	NSRect panelFrame = [appearancePanel frame];
+	int height = 40;
+	NSBox *newRow = [[[NSBox alloc] initWithFrame:NSMakeRect(0, frameMaxY-height+5, panelFrame.size.width-10, height)] autorelease];
+	[newRow setTitlePosition:NSNoTitle];
+	[newRow setBorderType:NSNoBorder];
+	[newRow addSubview:[[self preferencePanelSliderLabelForText:title aligned:NSTextAlignmentNatural andFrame:NSMakeRect(8, -2, 100, 25)] autorelease]];
+	NSTextField *newControl = [[[NSTextField alloc] initWithFrame:NSMakeRect(109, 6, 300, 22)] autorelease];
+	[newControl setPlaceholderString:placeholder];
+	[self setBinding:@"value" forKey:keyPath andOrAction:action on:newControl];
+	[newRow addSubview:newControl];
+	return newRow;
+}
+
+// The control a preference row was built around: the last view added to it.
+-(NSControl*) controlOfPreferenceRow:(NSBox*)row
+{
+	NSArray *views = [[[row contentView] subviews] count] ? [[row contentView] subviews] : [row subviews];
+	return [views lastObject];
+}
+
+// A pane of its own, added to the Preferences tabs before Acknowledgements. UKPrefsPanel turns the tabs into
+// the toolbar when the nib loads, which may happen before this runs, so it is asked to do that again.
+-(void) buildTextRecognitionPreferencePane
+{
+	NSTabView *tabs = nil;
+	for ( NSView *view in [[prefsPanel contentView] subviews] )
+		if ( [view isKindOfClass:[NSTabView class]] )
+			tabs = (NSTabView *)view;
+	if ( !tabs || [tabs numberOfTabViewItems] == 0 )
+		return;
+
+	NSString *unavailable = nil;
+	if ( @available(macOS 10.15, *) ) {
+		if ( ![self textRecognitionHelperPath] )
+			unavailable = @"This copy of Flycut is missing its text recognition helper, so images aren't read.";
+	} else {
+		unavailable = @"Reading text in images needs macOS 10.15 or later.";
+	}
+
+	int paneHeight = 250;
+	NSRect paneFrame = [[[tabs tabViewItemAtIndex:0] view] frame];
+	NSBox *pane = [[[NSBox alloc] initWithFrame:NSMakeRect(0, paneFrame.size.height - paneHeight, [appearancePanel frame].size.width, paneHeight)] autorelease];
+	[pane setTitlePosition:NSNoTitle];
+	[pane setBorderType:NSNoBorder];
+	[pane setAutoresizingMask:NSViewMinYMargin];
+
+	int nextYMax = paneHeight - 8;
+	NSMutableArray *dependentControls = [NSMutableArray array];
+	NSBox *row = [self preferencePanelCheckboxRowForText:@"Read text in copied images and add it to their clippings"
+											   frameMaxY:nextYMax binding:@"recognizeImageText" action:@selector(toggleTextRecognition:)];
+	NSControl *mainSwitch = [self controlOfPreferenceRow:row];
+	[pane addSubview:row];
+	nextYMax = row.frame.origin.y;
+
+	row = [self preferencePanelPopUpRowForText:@"Accuracy" items:@[@"Accurate", @"Fast"]
+									 frameMaxY:nextYMax binding:@"textRecognitionLevel" action:nil];
+	[dependentControls addObject:[self controlOfPreferenceRow:row]];
+	[pane addSubview:row];
+	nextYMax = row.frame.origin.y;
+
+	row = [self preferencePanelTextFieldRowForText:@"Languages" placeholder:DefaultTextRecognitionLanguages
+										 frameMaxY:nextYMax binding:@"textRecognitionLanguages" action:@selector(setTextRecognitionLanguages:)];
+	[dependentControls addObject:[self controlOfPreferenceRow:row]];
+	[pane addSubview:row];
+	nextYMax = row.frame.origin.y;
+
+	row = [self preferencePanelCheckboxRowForText:@"Pulse the menu bar icon while reading"
+										frameMaxY:nextYMax binding:@"animateIconWhileRecognizing" action:@selector(setTextRecognitionAnimation:)];
+	[dependentControls addObject:[self controlOfPreferenceRow:row]];
+	[pane addSubview:row];
+	nextYMax = row.frame.origin.y;
+
+	row = [self preferencePanelCheckboxRowForText:@"Also put the text on the clipboard, next to the image"
+										frameMaxY:nextYMax binding:@"addRecognizedTextToClipboard" action:nil];
+	[dependentControls addObject:[self controlOfPreferenceRow:row]];
+	[pane addSubview:row];
+	nextYMax = row.frame.origin.y;
+
+	NSString *note = unavailable ?: @"macOS reads the text on this Mac; nothing is sent anywhere. Languages are codes such as en-US or pl-PL, most important first. Cancel Text Recognition in the Flycut menu stops it.";
+	NSTextField *noteLabel = [NSTextField wrappingLabelWithString:note];
+	[noteLabel setFont:[NSFont labelFontOfSize:[NSFont smallSystemFontSize]]];
+	[noteLabel setTextColor:[NSColor secondaryLabelColor]];
+	[noteLabel setFrame:NSMakeRect(10, nextYMax - 52, [pane frame].size.width - 30, 44)];
+	[pane addSubview:noteLabel];
+
+	if ( unavailable ) {
+		[mainSwitch setEnabled:NO];
+		for ( NSControl *control in dependentControls )
+			[control setEnabled:NO];
+	} else {
+		for ( NSControl *control in dependentControls )
+			[control bind:@"enabled" toObject:[NSUserDefaults standardUserDefaults] withKeyPath:@"recognizeImageText" options:nil];
+	}
+
+	NSView *view = [[[NSView alloc] initWithFrame:paneFrame] autorelease];
+	[view addSubview:pane];
+	NSTabViewItem *item = [[[NSTabViewItem alloc] initWithIdentifier:@"text.viewfinder"] autorelease];
+	[item setLabel:@"Text Recognition"];
+	[item setView:view];
+	[tabs insertTabViewItem:item atIndex:[tabs numberOfTabViewItems] - 1];
+
+	id switcher = [[prefsPanel toolbar] delegate];
+	if ( [switcher isKindOfClass:[UKPrefsPanel class]] ) {
+		[prefsPanel setToolbar:nil];
+		[switcher mapTabsToToolbar];
+	}
+}
+
 -(IBAction) showPreferencePanel:(id)sender
 {
     [currentRunningApplication release];
@@ -1283,12 +1446,18 @@
                    NSArray *items = [capture onlyPlainText] ? nil : [capture clippingItemsStoredIn:[flycutOperator blobStore]];
                    BOOL described = nil == [capture text];
                    NSString *type = [capture primaryType];
+                   // The image's text is read later, from the copy of it the clipping stored.
+                   NSData *image = items && !ownWrite && [self recognizesImageText] ? [capture recognizableImageData] : nil;
+                   NSString *imageAddress = image ? [FlycutBlobStore addressOfData:image] : nil;
+                   BOOL rewritable = [capture rewritableWithoutLoss];
                    // Dispatch back to main queue to safely modify the clipping store and update UI.
                    // jcList (NSMutableArray) is not thread-safe, and concurrent access from this
                    // background queue and the main thread (e.g. showing the bezel) causes crashes.
                    dispatch_async(dispatch_get_main_queue(), ^{
                        if ( ! [pbCount isEqualTo:pbBlockCount] ) {
-                           [flycutOperator addClipping:contents ofType:type items:items contentsDescribeItems:described fromApp:[currRunningApp localizedName] withAppBundleURL:currRunningApp.bundleURL.path target:self clippingAddedSelector:@selector(updateMenu)];
+                           BOOL added = [flycutOperator addClipping:contents ofType:type items:items contentsDescribeItems:described fromApp:[currRunningApp localizedName] withAppBundleURL:currRunningApp.bundleURL.path target:self clippingAddedSelector:@selector(updateMenu)];
+                           if ( added && imageAddress )
+                               [self recognizeTextInImageAt:imageAddress ofClipping:[flycutOperator clippingAtStackPosition] copiedAtChangeCount:capturedCount rewritable:rewritable];
                            // The rich formats go back on the pasteboard too, unless something was copied since.
                            if ( enriched && [jcPasteboard changeCount] == capturedCount && [capture writeRichFormatsToPasteboard:jcPasteboard] ) {
                                [self setPBBlockCount:[NSNumber numberWithInt:[jcPasteboard changeCount]]];
@@ -1874,10 +2043,8 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	void (^done)(void) = [[afterwards copy] autorelease];
 	[[clipping retain] autorelease];
 	[flycutOperator restoreDataOfClipping:clipping completion:^{
-		FlycutBlobStore *store = [flycutOperator blobStore];
-		BOOL written = [self richFormatsAllowedFor:[clipping contents]]
-			? FlycutWriteClippingItemsWithRichFormats(clipping, store, jcPasteboard)
-			: FlycutWriteClippingItems(clipping, store, jcPasteboard);
+		BOOL written = FlycutWriteClippingItemsOfferingText(clipping, [flycutOperator blobStore], [self recognizedTextToOfferForClipping:clipping],
+															[self richFormatsAllowedFor:[clipping contents]], NSNotFound, jcPasteboard);
 		if ( written )
 			[self setPBBlockCount:[NSNumber numberWithInt:[jcPasteboard changeCount]]];
 		else
@@ -1885,6 +2052,273 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 		if ( done )
 			done();
 	}];
+}
+
+#pragma mark Text recognition
+
+// Text is read from an image by FlycutVisionWorker, a separate executable using macOS's Vision framework
+// (macOS 10.15 or later), one image at a time. The text is added to the image's clipping when it's ready,
+// so the copy itself goes into the history at once, as always. An image whose reading timed out gets one
+// more try, behind the images already waiting.
+
+-(NSString *) textRecognitionHelperPath
+{
+	if ( @available(macOS 10.15, *) ) {
+		NSString *path = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Contents/Helpers/FlycutVisionWorker"];
+		return [[NSFileManager defaultManager] isExecutableFileAtPath:path] ? path : nil;
+	}
+	return nil;
+}
+
+-(BOOL) recognizesImageText
+{
+	return [[NSUserDefaults standardUserDefaults] boolForKey:@"recognizeImageText"] && [self textRecognitionHelperPath];
+}
+
+-(NSString *) textRecognitionLevel
+{
+	return [[NSUserDefaults standardUserDefaults] integerForKey:@"textRecognitionLevel"] == 1 ? @"fast" : @"accurate";
+}
+
+// "en-US, pl-PL" or "en-US pl-PL" as the comma-separated list the worker takes.
+-(NSString *) textRecognitionLanguages
+{
+	NSString *setting = [[NSUserDefaults standardUserDefaults] stringForKey:@"textRecognitionLanguages"] ?: @"";
+	NSMutableArray *languages = [NSMutableArray array];
+	for ( NSString *language in [setting componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@", ;\t\n"]] )
+		if ( [language length] && ![languages containsObject:language] )
+			[languages addObject:language];
+	return [languages count] ? [languages componentsJoinedByString:@","] : DefaultTextRecognitionLanguages;
+}
+
+-(NSString *) recognitionResultKeyForAddress:(NSString *)address level:(NSString *)level languages:(NSString *)languages
+{
+	return [NSString stringWithFormat:@"%@|%@|%@", address, level, languages];
+}
+
+// Kept in memory only, and only text some clipping took, so a credential the classifier refused isn't kept.
+-(void) rememberRecognitionResult:(id)result forKey:(NSString *)key
+{
+	[recognitionResultOrder removeObject:key];
+	[recognitionResultOrder addObject:key];
+	[recognitionResults setObject:result forKey:key];
+	while ( [recognitionResultOrder count] > TextRecognitionRememberedResults ) {
+		[recognitionResults removeObjectForKey:[recognitionResultOrder objectAtIndex:0]];
+		[recognitionResultOrder removeObjectAtIndex:0];
+	}
+}
+
+-(FlycutRecognitionRequest *) recognitionRequestForAddress:(NSString *)address
+{
+	if ( [[currentRecognition address] isEqualToString:address] )
+		return currentRecognition;
+	for ( FlycutRecognitionRequest *request in recognitionQueue )
+		if ( [[request address] isEqualToString:address] )
+			return request;
+	return nil;
+}
+
+// Called on the main queue right after the copy became the clipping. A copy whose image is being read
+// already joins that reading instead of starting another.
+-(void) recognizeTextInImageAt:(NSString *)address ofClipping:(FlycutClipping *)clipping copiedAtChangeCount:(NSInteger)changeCount rewritable:(BOOL)rewritable
+{
+	if ( ![self recognizesImageText] || ![[clipping blobAddresses] containsObject:address] )
+		return;
+	NSDictionary *target = @{@"id": [clipping clipId], @"contents": [clipping contents], @"fingerprint": [clipping itemsFingerprint],
+							 @"changeCount": @(changeCount), @"rewritable": @(rewritable)};
+	id known = [recognitionResults objectForKey:[self recognitionResultKeyForAddress:address level:[self textRecognitionLevel] languages:[self textRecognitionLanguages]]];
+	if ( known ) {
+		if ( [known isKindOfClass:[NSString class]] )
+			[self attachRecognizedText:known toTargets:@[target]];
+		return;
+	}
+	FlycutRecognitionRequest *request = [self recognitionRequestForAddress:address];
+	if ( request ) {
+		[[request targets] addObject:target];
+		return;
+	}
+	if ( [recognitionQueue count] >= TextRecognitionWaitingLimit )
+		[recognitionQueue removeObjectAtIndex:0];
+	request = [[[FlycutRecognitionRequest alloc] init] autorelease];
+	[request setAddress:address];
+	[request setTargets:[NSMutableArray arrayWithObject:target]];
+	[recognitionQueue addObject:request];
+	[self startNextRecognition];
+	[self updateRecognitionIndicator];
+}
+
+-(void) startNextRecognition
+{
+	if ( ![self recognizesImageText] )
+		[recognitionQueue removeAllObjects];
+	while ( !currentRecognition && [recognitionQueue count] ) {
+		FlycutRecognitionRequest *request = [[[recognitionQueue objectAtIndex:0] retain] autorelease];
+		[recognitionQueue removeObjectAtIndex:0];
+		NSData *image = [[flycutOperator blobStore] dataAtAddress:[request address]];
+		NSString *helper = [self textRecognitionHelperPath];
+		if ( !image || !helper )
+			continue;
+		[request setLevel:[self textRecognitionLevel]];
+		[request setLanguages:[self textRecognitionLanguages]];
+		// A cancelled or replaced reading may still finish; its generation no longer matches, so it is ignored.
+		NSUInteger generation = ++recognitionGeneration;
+		currentRecognition = [request retain];
+		currentRecognitionJob = [[FlycutVisionJob startWithHelperPath:helper imageData:image level:[request level] languages:[request languages]
+															   timeout:TextRecognitionTimeout completion:^(FlycutVisionResult result, NSString *text) {
+			if ( generation == recognitionGeneration )
+				[self finishRecognitionWithResult:result text:text];
+		}] retain];
+	}
+}
+
+-(void) finishRecognitionWithResult:(FlycutVisionResult)result text:(NSString *)text
+{
+	FlycutRecognitionRequest *request = [currentRecognition autorelease];
+	currentRecognition = nil;
+	[currentRecognitionJob release];
+	currentRecognitionJob = nil;
+	NSString *key = [self recognitionResultKeyForAddress:[request address] level:[request level] languages:[request languages]];
+	NSString *recognized = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if ( result == FlycutVisionResultSuccess && [recognized length] ) {
+		if ( [self attachRecognizedText:recognized toTargets:[request targets]] )
+			[self rememberRecognitionResult:recognized forKey:key];
+	} else if ( result == FlycutVisionResultSuccess || result == FlycutVisionResultNoText ) {
+		[self rememberRecognitionResult:[NSNull null] forKey:key];
+	} else if ( result == FlycutVisionResultTimedOut && ![request retried] ) {
+		[request setRetried:YES];
+		[recognitionQueue addObject:request];
+	}
+	[self startNextRecognition];
+	[self updateRecognitionIndicator];
+}
+
+-(BOOL) attachRecognizedText:(NSString *)text toTargets:(NSArray *)targets
+{
+	BOOL attached = NO;
+	for ( NSDictionary *target in targets ) {
+		FlycutClipping *clipping = [flycutOperator attachTranscription:text toClippingID:[target objectForKey:@"id"]
+													  expectedContents:[target objectForKey:@"contents"]
+											  expectedItemsFingerprint:[target objectForKey:@"fingerprint"]];
+		if ( !clipping )
+			continue;
+		attached = YES;
+		[self putRecognizedTextOfClipping:clipping onClipboardCopiedAt:[[target objectForKey:@"changeCount"] integerValue]
+							   rewritable:[[target objectForKey:@"rewritable"] boolValue]];
+	}
+	return attached;
+}
+
+-(NSString *) recognizedTextToOfferForClipping:(FlycutClipping *)clipping
+{
+	return [clipping hasRecognizedText] ? [clipping contents] : nil;
+}
+
+// When the preference asks for it, the clipboard gets the text next to the image, but only while it still holds
+// exactly the copy the image came from, and everything that copy offered can be written back. macOS lets no app
+// add a type to another app's copy, so the clipboard is written anew from the clipping, which then pastes the same.
+// The change count is checked again by the writer, right before it writes.
+-(void) putRecognizedTextOfClipping:(FlycutClipping *)clipping onClipboardCopiedAt:(NSInteger)changeCount rewritable:(BOOL)rewritable
+{
+	NSString *offered = [self recognizedTextToOfferForClipping:clipping];
+	if ( ![[NSUserDefaults standardUserDefaults] boolForKey:@"addRecognizedTextToClipboard"] || !rewritable || !offered
+		|| [jcPasteboard changeCount] != changeCount || [flycutOperator storeDisabled]
+		|| [[FlycutCredentialClassifier sharedClassifier] isCredentialClipping:clipping] )
+		return;
+	FlycutBlobStore *store = [flycutOperator blobStore];
+	for ( NSString *address in [clipping blobAddresses] )
+		if ( ![store hasAddress:address] )
+			return;
+	if ( !FlycutWriteClippingItemsOfferingText(clipping, store, offered, NO, changeCount, jcPasteboard) )
+		return;
+	[self setPBBlockCount:[NSNumber numberWithInteger:[jcPasteboard changeCount]]];
+	[pbCount release];
+	pbCount = [[NSNumber numberWithInteger:[jcPasteboard changeCount]] retain];
+}
+
+-(IBAction) cancelTextRecognition:(id)sender
+{
+	recognitionGeneration++;
+	[currentRecognitionJob cancel];
+	[currentRecognitionJob release];
+	currentRecognitionJob = nil;
+	[currentRecognition release];
+	currentRecognition = nil;
+	[recognitionQueue removeAllObjects];
+	[self updateRecognitionIndicator];
+}
+
+-(NSUInteger) imagesBeingRecognized
+{
+	return [recognitionQueue count] + (currentRecognition ? 1 : 0);
+}
+
+// With Reduce Motion enabled, the normal icon stays in place and dimmed while recognition runs.
+-(void) updateRecognitionIndicator
+{
+	NSUInteger count = [self imagesBeingRecognized];
+	[cancelRecognitionMenuItem setHidden:count == 0];
+	[cancelRecognitionMenuItem setTitle:[NSString stringWithFormat:@"Cancel Text Recognition (%lu)", (unsigned long)count]];
+	BOOL indicates = count > 0 && [[NSUserDefaults standardUserDefaults] boolForKey:@"animateIconWhileRecognizing"];
+	BOOL pulses = indicates && ![[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+	if ( pulses && !recognitionIndicatorTimer ) {
+		recognitionIndicatorTimer = [[NSTimer timerWithTimeInterval:1.0 / 20 target:self selector:@selector(pulseRecognitionIndicator:) userInfo:nil repeats:YES] retain];
+		[[NSRunLoop currentRunLoop] addTimer:recognitionIndicatorTimer forMode:NSRunLoopCommonModes];
+	} else if ( !pulses && recognitionIndicatorTimer ) {
+		[recognitionIndicatorTimer invalidate];
+		[recognitionIndicatorTimer release];
+		recognitionIndicatorTimer = nil;
+		if ( ![flycutOperator storeDisabled] )
+			[self switchMenuIconTo:(int)[[NSUserDefaults standardUserDefaults] integerForKey:@"menuIcon"]];
+	}
+	if ( !pulses )
+		[[statusItem button] setAlphaValue:indicates ? 0.45 : 1];
+}
+
+-(void) pulseRecognitionIndicator:(NSTimer *)timer
+{
+	if ( [flycutOperator storeDisabled] )
+		return;
+	static NSArray *frames;
+	if ( !frames ) {
+		NSMutableArray *images = [NSMutableArray array];
+		for ( CGFloat opening = 1; opening <= 5; opening++ ) {
+			NSImage *image = [NSImage imageWithSize:NSMakeSize(17, 16) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+				[[NSColor colorWithSRGBRed:0.1 green:0.72 blue:0.69 alpha:1] setStroke];
+				NSBezierPath *scissors = [NSBezierPath bezierPath];
+				for ( NSInteger side = -1; side <= 1; side += 2 ) {
+					[scissors appendBezierPathWithOvalInRect:NSMakeRect(1, 6 + side * 4, 4, 4)];
+					[scissors moveToPoint:NSMakePoint(4.5, 8 + side * 3)];
+					[scissors lineToPoint:NSMakePoint(8, 8)];
+					[scissors lineToPoint:NSMakePoint(16, 8 - side * opening)];
+				}
+				[scissors setLineWidth:1.25];
+				[scissors setLineCapStyle:NSRoundLineCapStyle];
+				[scissors stroke];
+				return YES;
+			}];
+			[images addObject:image];
+		}
+		frames = [images copy];
+	}
+	NSUInteger tick = (NSUInteger)([NSDate timeIntervalSinceReferenceDate] * 12) % 8;
+	[statusItem setTitle:@""];
+	[statusItem setImage:[frames objectAtIndex:MIN(tick, 8 - tick)]];
+}
+
+-(IBAction) toggleTextRecognition:(id)sender
+{
+	if ( ![self recognizesImageText] )
+		[self cancelTextRecognition:sender];
+}
+
+-(IBAction) setTextRecognitionAnimation:(id)sender
+{
+	[self updateRecognitionIndicator];
+}
+
+-(IBAction) setTextRecognitionLanguages:(id)sender
+{
+	[[NSUserDefaults standardUserDefaults] setObject:[self textRecognitionLanguages] forKey:@"textRecognitionLanguages"];
 }
 
 -(void) stackDown
@@ -2147,6 +2581,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
+	[self cancelTextRecognition:nil];
 	[flycutOperator applicationWillTerminate];
 	//Unregister our hot key (not required)
 	[[SGHotKeyCenter sharedCenter] unregisterHotKey: mainHotKey];
@@ -2173,6 +2608,12 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	[bezel release];
 	[historyPanel release];
 	[historyWindowMenuItem release];
+	[cancelRecognitionMenuItem release];
+	[recognitionIndicatorTimer invalidate];
+	[recognitionIndicatorTimer release];
+	[recognitionQueue release];
+	[recognitionResults release];
+	[recognitionResultOrder release];
 	[srTransformer release];
 	[super dealloc];
 }

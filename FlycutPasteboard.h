@@ -55,6 +55,15 @@
 // Puts richItems on the pasteboard, so the copy just made pastes with its formatting.
 -(BOOL) writeRichFormatsToPasteboard:(NSPasteboard *)pasteboard;
 
+// The image to read text from: the first image of a copy, with or without text of its own, that holds no
+// file and isn't marked concealed, transient or auto-generated. Nil for any other copy, or when the size
+// limit dropped the image.
+-(NSData *) recognizableImageData;
+// Writing the stored items back would put everything the copying app offered on the pasteboard again:
+// nothing was dropped for the size limit, and no flavor was left out as request-only or not to be saved.
+// (Flavors macOS translates are left out too, and macOS offers them again from what is written.)
+@property (nonatomic, readonly) BOOL rewritableWithoutLoss;
+
 @end
 
 // Describes items holding {"t", "d"} representations, e.g. "[image: GIF, 480×270, 1.1 MB, 20 frames]".
@@ -66,6 +75,13 @@ BOOL FlycutWriteClippingItems(FlycutClipping *clipping, FlycutBlobStore *store, 
 // The same, with the flavors that keep a Markdown or Slack copy's formatting worked out from the stored ones
 // and added, under the rules of prepareRichFormats. A clipping already holding them is written as it is.
 BOOL FlycutWriteClippingItemsWithRichFormats(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard);
+// Either of the above (richFormats), with two additions. A non-empty offeredText becomes the copy's only plain
+// text: it takes the place of the plain-text representations the copy had, or joins the image's item when it
+// had none; images, rich text and app formats are written as stored. The caller decides what to offer (text
+// recognized in the image, say); nothing is worked out from the contents. An expectedChangeCount other than
+// NSNotFound is compared with the pasteboard's change count right before writing: NO, writing nothing, if it moved.
+BOOL FlycutWriteClippingItemsOfferingText(FlycutClipping *clipping, FlycutBlobStore *store, NSString *offeredText, BOOL richFormats,
+										  NSInteger expectedChangeCount, NSPasteboard *pasteboard);
 
 // The clipping's first image (or PDF), for previews; nil if it has none.
 NSImage *FlycutClippingImage(FlycutClipping *clipping, FlycutBlobStore *store);
