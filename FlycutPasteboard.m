@@ -367,8 +367,10 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 			[offered addObject:flavor];
 			PasteboardFlavorFlags flags = 0;
 			OSStatus flagStatus = PasteboardGetItemFlavorFlags(pasteboard, itemId, (CFStringRef)flavor, &flags);
+			// The system also marks its generated translations as promised; only a sender's promise excludes video.
+			BOOL senderPromise = (flags & kPasteboardFlavorPromised) && !(flags & kPasteboardFlavorSystemTranslated);
 			if ( inlineVideo && (flagStatus != noErr || ExcludesInlineMovie(flavor)
-				|| (flags & (kPasteboardFlavorPromised | kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved))) )
+				|| senderPromise || (flags & (kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved))) )
 				inlineVideo = NO;
 			// A flavor the copying app promised is read, which makes the app provide it, as pasting would;
 			// one macOS would only make by translating another is left out.

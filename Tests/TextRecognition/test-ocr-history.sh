@@ -1,12 +1,14 @@
 #!/bin/bash
 set -euo pipefail
+ffmpeg=${1:?Pass the qualified FFmpeg executable as an absolute path}
+[[ $ffmpeg == /* && -x $ffmpeg ]]
 
 cd "$(dirname "$0")/../.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-$HOME/Applications/Xcode-26.3.app/Contents/Developer}
 mkdir -p tmp
 scratch=$(mktemp -d "$PWD/tmp/ocr-history.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir -m 700 "$scratch/history"
+mkdir -m 700 "$scratch/image-history" "$scratch/mov-history" "$scratch/mp4-history"
 identity="net.flycut.ocr-history-qa.$(uuidgen)"
 
 build_settings=(-configuration Debug -sdk macosx -disableAutomaticPackageResolution
@@ -20,6 +22,17 @@ xcodebuild -project Flycut.xcodeproj -target Flycut "${build_settings[@]}" \
 
 app="$scratch/build/Debug/FlycutOCRHistoryQA.app"
 xattr -dr com.apple.quarantine "$app"
-magick -size 1200x250 xc:white -fill black -font /System/Library/Fonts/Helvetica.ttc \
-    -pointsize 95 -gravity center -annotate 0 'Clipboard test' "$scratch/text.png"
-"$app/Contents/MacOS/FlycutOCRHistoryQA" "$scratch/history" < "$scratch/text.png"
+render_frame() {
+    magick -size 1200x250 xc:white -fill black -font /System/Library/Fonts/Helvetica.ttc \
+        -pointsize 95 -gravity center -annotate 0 "$1" "$2"
+}
+render_frame 'Clipboard test' "$scratch/frame-0.png"
+render_frame 'Second frame' "$scratch/frame-1.png"
+"$ffmpeg" -v error -nostdin -framerate 1/3 -i "$scratch/frame-%d.png" \
+    -c:v libx264 -qp 0 -pix_fmt yuv444p "$scratch/text.mov"
+"$ffmpeg" -v error -nostdin -i "$scratch/text.mov" -c copy "$scratch/text.mp4"
+
+fixture="$app/Contents/MacOS/FlycutOCRHistoryQA"
+"$fixture" "$scratch/image-history" < "$scratch/frame-0.png"
+"$fixture" "$scratch/mov-history" "$ffmpeg" com.apple.quicktime-movie < "$scratch/text.mov"
+"$fixture" "$scratch/mp4-history" "$ffmpeg" public.mpeg-4 < "$scratch/text.mp4"
