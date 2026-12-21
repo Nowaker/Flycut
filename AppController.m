@@ -261,9 +261,15 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 - (void)awakeFromNib
 {
 	FlycutLogStartupStage("app-controller.awake.entry");
+	FlycutLogStartupStage("preferences.appearance.begin");
 	[self buildAppearancesPreferencePanel];
+	FlycutLogStartupStage("preferences.appearance.complete");
+	FlycutLogStartupStage("preferences.history.begin");
 	[self buildHistoryFeaturePreferences];
+	FlycutLogStartupStage("preferences.history.complete");
+	FlycutLogStartupStage("preferences.recognition.begin");
 	[self buildTextRecognitionPreferencePane];
+	FlycutLogStartupStage("preferences.recognition.complete");
 	FlycutLogStartupStage("preferences.panes.complete");
 	[self initializeRecognition];
 
@@ -279,7 +285,9 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 						  withSaveSelector:@selector(savePreferencesOnDict:)
 								 forTarget:self];
 	FlycutLogStartupStage("operator.load.complete");
+	FlycutLogStartupStage("preferences.video.availability.begin");
 	[self updateVideoRecognitionPreferences];
+	FlycutLogStartupStage("preferences.video.availability.complete");
 
 	// We no longer get autosave from ShortcutRecorder, so let's set the recorder by hand.
 	// This follows the operator, which may have just imported the hotkey from an earlier Flycut.
@@ -1004,13 +1012,18 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 // the toolbar when the nib loads, which may happen before this runs, so it is asked to do that again.
 -(void) buildTextRecognitionPreferencePane
 {
+	FlycutLogStartupStage("preferences.recognition.find-tabs.begin");
 	NSTabView *tabs = nil;
 	for ( NSView *view in [[prefsPanel contentView] subviews] )
 		if ( [view isKindOfClass:[NSTabView class]] )
 			tabs = (NSTabView *)view;
-	if ( !tabs || [tabs numberOfTabViewItems] == 0 )
+	if ( !tabs || [tabs numberOfTabViewItems] == 0 ) {
+		FlycutLogStartupStage("preferences.recognition.find-tabs.skipped");
 		return;
+	}
+	FlycutLogStartupStage("preferences.recognition.find-tabs.complete");
 
+	FlycutLogStartupStage("preferences.image.helper.begin");
 	NSString *unavailable = nil;
 	if ( @available(macOS 10.15, *) ) {
 		if ( ![self textRecognitionHelperPath] )
@@ -1018,7 +1031,9 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	} else {
 		unavailable = @"Reading text in images needs macOS 10.15 or later.";
 	}
+	FlycutLogStartupStage("preferences.image.helper.complete");
 
+	FlycutLogStartupStage("preferences.image.controls.begin");
 	int paneHeight = 250;
 	NSRect paneFrame = [[[tabs tabViewItemAtIndex:0] view] frame];
 	NSBox *pane = [[[NSBox alloc] initWithFrame:NSMakeRect(0, paneFrame.size.height - paneHeight, [appearancePanel frame].size.width, paneHeight)] autorelease];
@@ -1064,7 +1079,9 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	[noteLabel setTextColor:[NSColor secondaryLabelColor]];
 	[noteLabel setFrame:NSMakeRect(10, nextYMax - 52, [pane frame].size.width - 30, 44)];
 	[pane addSubview:noteLabel];
+	FlycutLogStartupStage("preferences.image.controls.complete");
 
+	FlycutLogStartupStage("preferences.image.enabled-state.begin");
 	if ( unavailable ) {
 		[mainSwitch setEnabled:NO];
 		for ( NSControl *control in dependentControls )
@@ -1072,19 +1089,30 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	} else {
 		[[dependentControls lastObject] bind:@"enabled" toObject:[NSUserDefaults standardUserDefaults] withKeyPath:@"recognizeImageText" options:nil];
 	}
+	FlycutLogStartupStage("preferences.image.enabled-state.complete");
 
+	FlycutLogStartupStage("preferences.image.tab.begin");
 	NSView *view = [[[NSView alloc] initWithFrame:paneFrame] autorelease];
 	[view addSubview:pane];
 	NSTabViewItem *item = [[[NSTabViewItem alloc] initWithIdentifier:@"text.viewfinder"] autorelease];
 	[item setLabel:@"Text Recognition"];
 	[item setView:view];
 	[tabs insertTabViewItem:item atIndex:[tabs numberOfTabViewItems] - 1];
+	FlycutLogStartupStage("preferences.image.tab.complete");
+	FlycutLogStartupStage("preferences.video.pane.begin");
 	[self addVideoRecognitionPreferencesToTabs:tabs frame:paneFrame];
+	FlycutLogStartupStage("preferences.video.pane.complete");
 
+	FlycutLogStartupStage("preferences.toolbar.delegate-lookup.begin");
 	id switcher = [[prefsPanel toolbar] delegate];
+	FlycutLogStartupStage("preferences.toolbar.delegate-lookup.complete");
 	if ( [switcher isKindOfClass:[UKPrefsPanel class]] ) {
+		FlycutLogStartupStage("preferences.toolbar.detach.begin");
 		[prefsPanel setToolbar:nil];
+		FlycutLogStartupStage("preferences.toolbar.detach.complete");
+		FlycutLogStartupStage("preferences.toolbar.remap.begin");
 		[switcher mapTabsToToolbar];
+		FlycutLogStartupStage("preferences.toolbar.remap.complete");
 	}
 }
 
@@ -1098,30 +1126,48 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
 
 -(void) addVideoRecognitionPreferencesToTabs:(NSTabView *)tabs frame:(NSRect)paneFrame
 {
+	FlycutLogStartupStage("preferences.video.container.begin");
 	int paneHeight = 250;
 	NSBox *pane = [[[NSBox alloc] initWithFrame:NSMakeRect(0, paneFrame.size.height - paneHeight, [appearancePanel frame].size.width, paneHeight)] autorelease];
 	[pane setTitlePosition:NSNoTitle];
 	[pane setBorderType:NSNoBorder];
 	[pane setAutoresizingMask:NSViewMinYMargin];
+	FlycutLogStartupStage("preferences.video.container.complete");
 
+	FlycutLogStartupStage("preferences.video.toggle.begin");
 	NSBox *row = [self preferencePanelCheckboxRowForText:@"Read text in copied MOV and MP4 videos"
 											   frameMaxY:paneHeight - 8 binding:nil action:@selector(toggleVideoRecognition:)];
 	videoRecognitionSwitch = (NSButton *)[self controlOfPreferenceRow:row];
 	[pane addSubview:row];
+	FlycutLogStartupStage("preferences.video.toggle.complete");
+	FlycutLogStartupStage("preferences.video.duration.begin");
 	row = [self preferencePanelPopUpRowForText:@"Scan duration" items:VideoRecognitionPresetTitles(VideoRecognitionDurations, @" seconds")
 									 frameMaxY:row.frame.origin.y binding:@"videoRecognitionDurationIndex" action:nil];
 	videoDurationControl = [self controlOfPreferenceRow:row];
 	[pane addSubview:row];
+	FlycutLogStartupStage("preferences.video.duration.complete");
+	FlycutLogStartupStage("preferences.video.frame-limit.begin");
 	row = [self preferencePanelPopUpRowForText:@"Frame limit" items:VideoRecognitionPresetTitles(VideoRecognitionFrameLimits, @" frames")
 									 frameMaxY:row.frame.origin.y binding:@"videoRecognitionFrameLimitIndex" action:nil];
 	videoFrameLimitControl = [self controlOfPreferenceRow:row];
 	[pane addSubview:row];
+	FlycutLogStartupStage("preferences.video.frame-limit.complete");
+	FlycutLogStartupStage("preferences.video.decoder-field.begin");
 	row = [self preferencePanelTextFieldRowForText:@"Decoder path" placeholder:@"/absolute/path/to/ffmpeg"
 										 frameMaxY:row.frame.origin.y binding:nil action:@selector(setVideoDecoderPath:)];
 	NSTextField *path = (NSTextField *)[self controlOfPreferenceRow:row];
-	[path setStringValue:[[NSUserDefaults standardUserDefaults] stringForKey:@"videoRecognitionDecoderPath"] ?: @""];
+	FlycutLogStartupStage("preferences.video.decoder-field.complete");
+	FlycutLogStartupStage("preferences.video.decoder-default.begin");
+	NSString *configuredDecoder = [[NSUserDefaults standardUserDefaults] stringForKey:@"videoRecognitionDecoderPath"];
+	FlycutLogStartupStage("preferences.video.decoder-default.complete");
+	FlycutLogStartupStage("preferences.video.decoder-display.begin");
+	[path setStringValue:configuredDecoder ?: @""];
+	FlycutLogStartupStage("preferences.video.decoder-display.complete");
+	FlycutLogStartupStage("preferences.video.decoder-attach.begin");
 	[pane addSubview:row];
+	FlycutLogStartupStage("preferences.video.decoder-attach.complete");
 
+	FlycutLogStartupStage("preferences.video.labels.begin");
 	videoRecognitionStatus = [NSTextField wrappingLabelWithString:@""];
 	[videoRecognitionStatus setFont:[NSFont labelFontOfSize:[NSFont smallSystemFontSize]]];
 	[videoRecognitionStatus setTextColor:[NSColor secondaryLabelColor]];
@@ -1132,13 +1178,18 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
 	[note setTextColor:[NSColor secondaryLabelColor]];
 	[note setFrame:NSMakeRect(10, 8, pane.frame.size.width - 30, 44)];
 	[pane addSubview:note];
+	FlycutLogStartupStage("preferences.video.labels.complete");
 
+	FlycutLogStartupStage("preferences.video.tab.begin");
 	NSView *view = [[[NSView alloc] initWithFrame:paneFrame] autorelease];
 	[view addSubview:pane];
 	NSTabViewItem *item = [[[NSTabViewItem alloc] initWithIdentifier:@"film"] autorelease];
 	[item setLabel:@"Video OCR"];
 	[item setView:view];
+	FlycutLogStartupStage("preferences.video.tab.complete");
+	FlycutLogStartupStage("preferences.video.tab-insert.begin");
 	[tabs insertTabViewItem:item atIndex:[tabs numberOfTabViewItems] - 1];
+	FlycutLogStartupStage("preferences.video.tab-insert.complete");
 }
 
 -(IBAction) showPreferencePanel:(id)sender

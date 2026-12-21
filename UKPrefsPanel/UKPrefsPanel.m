@@ -29,6 +29,7 @@ Headers:
 -------------------------------------------------------------------------- */
 
 #import "UKPrefsPanel.h"
+#import "../FlycutStartupDiagnostics.h"
 
 
 @implementation UKPrefsPanel
@@ -118,6 +119,7 @@ Tab identifier  -	Image file name and toolbar item identifier.
 
 -(void) mapTabsToToolbar
 {
+	FlycutLogStartupStage("preferences.toolbar.configure.begin");
     // Create a new toolbar instance, and attach it to our document window 
     NSToolbar		*toolbar =[[tabView window] toolbar];
 	int				itemCount = 0,
@@ -131,8 +133,10 @@ Tab identifier  -	Image file name and toolbar item identifier.
     [toolbar setAllowsUserCustomization: YES];
     [toolbar setAutosavesConfiguration: NO];
     [toolbar setDisplayMode: NSToolbarDisplayModeIconAndLabel];
+	FlycutLogStartupStage("preferences.toolbar.configure.complete");
 	
 	// Set up item list based on Tab View:
+	FlycutLogStartupStage("preferences.toolbar.index-tabs.begin");
 	itemCount = [tabView numberOfTabViewItems];
 	
 	[itemsList removeAllObjects];	// In case we already had a toolbar.
@@ -144,16 +148,24 @@ Tab identifier  -	Image file name and toolbar item identifier.
 		NSString*			theLabel = [theItem label];
 		[itemsList setObject:theLabel forKey:theIdentifier];
 	}
-    
+	FlycutLogStartupStage("preferences.toolbar.index-tabs.complete");
+
     // We are the delegate
+	FlycutLogStartupStage("preferences.toolbar.assign-delegate.begin");
     [toolbar setDelegate: self];
-    
+	FlycutLogStartupStage("preferences.toolbar.assign-delegate.complete");
+
     // Attach the toolbar to the document window 
+	FlycutLogStartupStage("preferences.toolbar.attach.begin");
     [[tabView window] setToolbar: toolbar];
+	FlycutLogStartupStage("preferences.toolbar.attach.complete");
+	FlycutLogStartupStage("preferences.toolbar.style.begin");
 	if ( @available(macOS 11.0, *) )
 		[[tabView window] setToolbarStyle: NSWindowToolbarStylePreference];
+	FlycutLogStartupStage("preferences.toolbar.style.complete");
 	
 	// Set up window title:
+	FlycutLogStartupStage("preferences.toolbar.selection.begin");
 	currPage = [tabView selectedTabViewItem];
 	if( currPage == nil )
 		currPage = [tabView tabViewItemAtIndex:0];
@@ -163,11 +175,14 @@ Tab identifier  -	Image file name and toolbar item identifier.
 	if( [toolbar respondsToSelector: @selector(setSelectedItemIdentifier:)] )
 		[toolbar setSelectedItemIdentifier: [currPage identifier]];
 #endif
+	FlycutLogStartupStage("preferences.toolbar.selection.complete");
 
 	// Jam in a flexible space to seperate out our acknowledgements tab
 	// sbc
+	FlycutLogStartupStage("preferences.toolbar.flexible-space.begin");
 	int foo = [[toolbar items] count] - 1;
 	[toolbar insertItemWithItemIdentifier:NSToolbarFlexibleSpaceItemIdentifier atIndex:foo];
+	FlycutLogStartupStage("preferences.toolbar.flexible-space.complete");
 
 }
 
@@ -207,6 +222,9 @@ of tabs for the specified identifier.
 
 -(NSToolbarItem *) toolbar: (NSToolbar *)toolbar itemForItemIdentifier: (NSString *) itemIdent willBeInsertedIntoToolbar:(BOOL) willBeInserted
 {
+	BOOL traceVideoItem = FlycutStartupDiagnosticsEnabled() && [itemIdent isEqualToString:@"film"];
+	if ( traceVideoItem )
+		FlycutLogStartupStage("preferences.toolbar.video-item.begin");
     // Required delegate method:  Given an item identifier, this method returns an item 
     // The toolbar will use this method to obtain toolbar items that can be displayed in the customization sheet, or in the toolbar itself 
     NSToolbarItem   *toolbarItem = [[[NSToolbarItem alloc] initWithItemIdentifier: itemIdent] autorelease];
@@ -221,6 +239,8 @@ of tabs for the specified identifier.
 		
 		// Set up a reasonable tooltip, and image   Note, these aren't localized, but you will likely want to localize many of the item's properties 
 		[toolbarItem setToolTip: itemLabel];
+		if ( traceVideoItem )
+			FlycutLogStartupStage("preferences.toolbar.video-image.begin");
 		NSImage *itemImage = [NSImage imageNamed:itemIdent];
 		// An identifier that isn't a bundled image is an SF Symbol name.
 		if ( nil == itemImage ) {
@@ -228,6 +248,8 @@ of tabs for the specified identifier.
 				itemImage = [NSImage imageWithSystemSymbolName:itemIdent accessibilityDescription:itemLabel];
 		}
 		[toolbarItem setImage: itemImage];
+		if ( traceVideoItem )
+			FlycutLogStartupStage("preferences.toolbar.video-image.complete");
 		
 		// Tell the item what message to send when it is clicked 
 		[toolbarItem setTarget: self];
@@ -240,7 +262,9 @@ of tabs for the specified identifier.
 		toolbarItem = nil;
     }
 	
-    return toolbarItem;
+	if ( traceVideoItem )
+		FlycutLogStartupStage("preferences.toolbar.video-item.complete");
+	return toolbarItem;
 }
 
 
