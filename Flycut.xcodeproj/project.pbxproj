@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		FC0C52000000000000000001 /* FlycutVisionRunner.m in Sources */ = {isa = PBXBuildFile; fileRef = FC0C52000000000000000004 /* FlycutVisionRunner.m */; };
+		FC0C53000000000000000001 /* FlycutVideoDecoder.m in Sources */ = {isa = PBXBuildFile; fileRef = FC0C53000000000000000003 /* FlycutVideoDecoder.m */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		FC0C53000000000000000002 /* FlycutVideoOCRJob.m in Sources */ = {isa = PBXBuildFile; fileRef = FC0C53000000000000000004 /* FlycutVideoOCRJob.m */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
 		FC0C52000000000000000002 /* FlycutVisionWorker.m in Sources */ = {isa = PBXBuildFile; fileRef = FC0C52000000000000000005 /* FlycutVisionWorker.m */; };
 		FC0C52000000000000000003 /* FlycutVisionWorker in Embed OCR Worker */ = {isa = PBXBuildFile; fileRef = FC0C52000000000000000006 /* FlycutVisionWorker */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		09A5D9566A65FD0F5881DE35 /* FlycutBlobStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 9638F553A86B2BFF58DF5AB7 /* FlycutBlobStore.m */; };
@@ -264,6 +266,10 @@
 
 /* Begin PBXFileReference section */
 		FC0C52000000000000000004 /* FlycutVisionRunner.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TextRecognition/FlycutVisionRunner.m; sourceTree = SOURCE_ROOT; };
+		FC0C53000000000000000003 /* FlycutVideoDecoder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TextRecognition/FlycutVideoDecoder.m; sourceTree = SOURCE_ROOT; };
+		FC0C53000000000000000004 /* FlycutVideoOCRJob.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TextRecognition/FlycutVideoOCRJob.m; sourceTree = SOURCE_ROOT; };
+		FC0C53000000000000000005 /* FlycutVideoDecoder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TextRecognition/FlycutVideoDecoder.h; sourceTree = SOURCE_ROOT; };
+		FC0C53000000000000000006 /* FlycutVideoOCRJob.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TextRecognition/FlycutVideoOCRJob.h; sourceTree = SOURCE_ROOT; };
 		FC0C52000000000000000005 /* FlycutVisionWorker.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TextRecognition/FlycutVisionWorker.m; sourceTree = SOURCE_ROOT; };
 		FC0C52000000000000000006 /* FlycutVisionWorker */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = FlycutVisionWorker; sourceTree = BUILT_PRODUCTS_DIR; };
 		09FA46C581845440BA91AC88 /* FlycutFolderSync.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; name = FlycutFolderSync.h; path = FlycutEngine/FlycutFolderSync.h; sourceTree = SOURCE_ROOT; };
@@ -523,6 +529,10 @@
 				8D0C11C61F171B140046FAA0 /* Flycut-iOSUITests */,
 				77192A2723D6EA7A00EDB9BC /* FlycutHelper */,
 				FC0C52000000000000000004 /* FlycutVisionRunner.m */,
+				FC0C53000000000000000005 /* FlycutVideoDecoder.h */,
+				FC0C53000000000000000003 /* FlycutVideoDecoder.m */,
+				FC0C53000000000000000006 /* FlycutVideoOCRJob.h */,
+				FC0C53000000000000000004 /* FlycutVideoOCRJob.m */,
 				FC0C52000000000000000005 /* FlycutVisionWorker.m */,
 				29B97323FDCFA39411CA2CEA /* Frameworks */,
 				19C28FACFE9D520D11CA2CBB /* Products */,
@@ -1202,6 +1212,8 @@
 			files = (
 				8D11072D0486CEB800E47090 /* main.m in Sources */,
 				FC0C52000000000000000001 /* FlycutVisionRunner.m in Sources */,
+				FC0C53000000000000000001 /* FlycutVideoDecoder.m in Sources */,
+				FC0C53000000000000000002 /* FlycutVideoOCRJob.m in Sources */,
 				AABE497C09FF9CD000A6A239 /* AppController.m in Sources */,
 				77A4F3AE139BD72300F39666 /* SGHotKey.m in Sources */,
 				77A4F3B0139BD72300F39666 /* SGHotKeyCenter.m in Sources */,

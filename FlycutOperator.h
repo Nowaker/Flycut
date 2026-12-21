@@ -22,6 +22,10 @@
 @class FlycutServerMirror;
 @class FlycutBlobStore;
 
+#ifdef FLYCUT_MAC
+#import "TextRecognition/FlycutVideoOCRJob.h"
+#endif
+
 @protocol FlycutOperatorDelegate <NSObject>
 @optional
 - (NSString*)alertWithMessageText:(NSString*)message informationText:(NSString*)information buttonsTexts:(NSArray*)buttons;
@@ -63,6 +67,7 @@
 
 // Basic functionality
 -(int)indexOfClipping:(NSString*)contents ofType:(NSString*)type fromApp:(NSString *)appName withAppBundleURL:(NSString *)bundleURL;
+-(BOOL)shouldSkip:(NSString *)contents ofType:(NSString *)type fromAvailableTypes:(NSArray *)availableTypes;
 -(bool)addClipping:(NSString*)contents ofType:(NSString*)type fromApp:(NSString *)appName withAppBundleURL:(NSString *)bundleURL target:(id)selectorTarget clippingAddedSelector:(SEL)clippingAddedSelectorclippingAddedSelector;
 // Items as in FlycutClipping -items. A copy is new unless the top clipping has the same contents and items.
 -(bool)addClipping:(NSString*)contents ofType:(NSString*)type items:(NSArray *)items contentsDescribeItems:(BOOL)described fromApp:(NSString *)appName withAppBundleURL:(NSString *)bundleURL target:(id)selectorTarget clippingAddedSelector:(SEL)clippingAddedSelector;
@@ -74,6 +79,9 @@
 #ifdef FLYCUT_MAC
 // Main thread only. A missing or changed clipping is never recreated.
 -(FlycutClipping *)attachTranscription:(NSString *)transcription toClippingID:(NSString *)identifier expectedContents:(NSString *)expectedContents expectedItemsFingerprint:(NSString *)expectedItemsFingerprint;
+-(FlycutVideoOCRClassification)classifyVideoOCRText:(NSString *)text;
+-(FlycutClipping *)videoClippingForRecognitionTarget:(NSDictionary *)target;
+-(BOOL)attachVideoTranscription:(NSString *)transcription toTarget:(NSDictionary *)target;
 -(FlycutBlobStore *)blobStore;
 // The server sync, while history syncs through a server; nil otherwise.
 -(FlycutServerMirror *)serverMirror;

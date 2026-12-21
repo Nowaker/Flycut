@@ -1126,10 +1126,32 @@
 }
 
 #ifdef FLYCUT_MAC
--(FlycutClipping *)attachTranscription:(NSString *)transcription toClippingID:(NSString *)identifier expectedContents:(NSString *)expectedContents expectedItemsFingerprint:(NSString *)expectedItemsFingerprint
+-(FlycutVideoOCRClassification)classifyVideoOCRText:(NSString *)text
 {
-	NSString *text = [transcription stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-	if ( ![NSThread isMainThread] || disableStore || ![text length] || ![identifier length] || ![expectedItemsFingerprint length] )
+	if ( ![NSThread isMainThread] || !text || [text length] > 8192 )
+		return FlycutVideoOCRUnclassified;
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	FlycutCredentialDetector *detector = [classifier detector];
+	if ( [detector rulesVersion] <= 0 || ![[detector policySignature] length] || [[detector policySignature] hasSuffix:@"/none"] )
+		return FlycutVideoOCRUnclassified;
+	if ( ![text length] )
+		return FlycutVideoOCRSafe;
+	static NSCharacterSet *ambiguousControls;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		NSMutableCharacterSet *set = [[NSCharacterSet controlCharacterSet] mutableCopy];
+		[set removeCharactersInString:@"\n\r\t"];
+		ambiguousControls = set;
+	});
+	if ( [text rangeOfCharacterFromSet:ambiguousControls].location != NSNotFound || ![classifier contentIdOfText:text] )
+		return FlycutVideoOCRUnclassified;
+	return ([detector isCredential:text] || [classifier isCredentialText:text]) ? FlycutVideoOCRSensitive : FlycutVideoOCRSafe;
+}
+
+-(FlycutClipping *)clippingForTranscriptionID:(NSString *)identifier expectedContents:(NSString *)expectedContents
+					expectedItemsFingerprint:(NSString *)expectedItemsFingerprint strict:(BOOL)strict
+{
+	if ( ![NSThread isMainThread] || disableStore || ![identifier length] || ![expectedItemsFingerprint length] )
 		return nil;
 
 	FlycutStore *history = [self primaryStore];
@@ -1141,12 +1163,34 @@
 		if ( index < 0 )
 			continue;
 		FlycutClipping *clip = [store clippingAtPosition:index];
-		if ( ![[clip contents] isEqualToString:expectedContents] || ![[clip itemsFingerprint] isEqualToString:expectedItemsFingerprint] )
+		if ( ![[clip contents] isEqualToString:expectedContents] || ![[clip itemsFingerprint] isEqualToString:expectedItemsFingerprint] ) {
+			if ( strict )
+				return nil;
 			continue;
+		}
 		if ( match && match != clip )
 			return nil;
 		match = clip;
 	}
+	return match;
+}
+
+-(void)persistRecognizedContents:(NSString *)contents forClipping:(FlycutClipping *)match
+{
+	[[match retain] autorelease];
+	[match setContentsDescribeItems:NO];
+	[match setContents:contents];
+	[match setHasRecognizedText:YES];
+	[[self primaryStore] persistUpdatedClipping:match];
+	[favoritesStore persistUpdatedClipping:match];
+	[self actionAfterListModification];
+}
+
+-(FlycutClipping *)attachTranscription:(NSString *)transcription toClippingID:(NSString *)identifier expectedContents:(NSString *)expectedContents expectedItemsFingerprint:(NSString *)expectedItemsFingerprint
+{
+	NSString *text = [transcription stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	FlycutClipping *match = [text length] ? [self clippingForTranscriptionID:identifier expectedContents:expectedContents
+															expectedItemsFingerprint:expectedItemsFingerprint strict:NO] : nil;
 	if ( !match )
 		return nil;
 
@@ -1161,14 +1205,29 @@
 				return nil;
 	}
 
-	[[match retain] autorelease];
-	[match setContentsDescribeItems:NO];
-	[match setContents:contents];
-	[match setHasRecognizedText:YES];
-	[history persistUpdatedClipping:match];
-	[favoritesStore persistUpdatedClipping:match];
-	[self actionAfterListModification];
+	[self persistRecognizedContents:contents forClipping:match];
 	return match;
+}
+
+-(FlycutClipping *)videoClippingForRecognitionTarget:(NSDictionary *)target
+{
+	FlycutClipping *match = [self clippingForTranscriptionID:[target objectForKey:@"id"] expectedContents:[target objectForKey:@"contents"]
+										   expectedItemsFingerprint:[target objectForKey:@"fingerprint"] strict:YES];
+	if ( !match || [match hasRecognizedText] || [self classifyVideoOCRText:[match contentsDescribeItems] ? @"" : [match contents]] != FlycutVideoOCRSafe )
+		return nil;
+	return match;
+}
+
+-(BOOL)attachVideoTranscription:(NSString *)transcription toTarget:(NSDictionary *)target
+{
+	FlycutClipping *match = [self videoClippingForRecognitionTarget:target];
+	if ( !match || ![transcription length] || [self classifyVideoOCRText:transcription] != FlycutVideoOCRSafe )
+		return NO;
+	NSString *contents = [NSString stringWithFormat:@"%@\n\nVideo transcription:\n%@", [match contents], transcription];
+	if ( [self classifyVideoOCRText:contents] != FlycutVideoOCRSafe )
+		return NO;
+	[self persistRecognizedContents:contents forClipping:match];
+	return YES;
 }
 #endif
 

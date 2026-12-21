@@ -59,6 +59,9 @@
 // file and isn't marked concealed, transient or auto-generated. Nil for any other copy, or when the size
 // limit dropped the image.
 -(NSData *) recognizableImageData;
+// The single retained inline MOV/MP4 representation in storedItems, or nil. Eligibility uses the
+// original offered flavors and flags, including those not retained by the normal capture.
+-(NSDictionary *) recognizableVideoInStoredItems:(NSArray *)storedItems;
 // Writing the stored items back would put everything the copying app offered on the pasteboard again:
 // nothing was dropped for the size limit, and no flavor was left out as request-only or not to be saved.
 // (Flavors macOS translates are left out too, and macOS offers them again from what is written.)
@@ -76,7 +79,7 @@ BOOL FlycutWriteClippingItems(FlycutClipping *clipping, FlycutBlobStore *store, 
 // and added, under the rules of prepareRichFormats. A clipping already holding them is written as it is.
 BOOL FlycutWriteClippingItemsWithRichFormats(FlycutClipping *clipping, FlycutBlobStore *store, NSPasteboard *pasteboard);
 // Either of the above (richFormats), with two additions. A non-empty offeredText becomes the copy's only plain
-// text: it takes the place of the plain-text representations the copy had, or joins the image's item when it
+// text: it takes the place of the plain-text representations the copy had, or joins the image or movie item when it
 // had none; images, rich text and app formats are written as stored. The caller decides what to offer (text
 // recognized in the image, say); nothing is worked out from the contents. An expectedChangeCount other than
 // NSNotFound is compared with the pasteboard's change count right before writing: NO, writing nothing, if it moved.

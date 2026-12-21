@@ -40,6 +40,19 @@ static BOOL TypeConformsTo(NSString *type, NSString *parent)
 	return [type isEqualToString:parent] || UTTypeConformsTo((CFStringRef)type, (CFStringRef)parent);
 }
 
+static BOOL IsInlineMovieType(NSString *type)
+{
+	return [type isEqualToString:@"com.apple.quicktime-movie"] || [type isEqualToString:@"public.mpeg-4"];
+}
+
+static BOOL ExcludesInlineMovie(NSString *type)
+{
+	return IsPrivacyMarkerType(type) || TypeConformsTo(type, @"public.url") || TypeConformsTo(type, @"public.file-url")
+		|| [@[@"PasswordPboardType", @"com.agilebits.onepassword", @"NSURLPboardType", @"NSFilenamesPboardType",
+			  @"NSFilesPromisePboardType", @"com.apple.pasteboard.promised-file-url",
+			  @"com.apple.pasteboard.promised-file-content-type", @"com.apple.is-remote-clipboard"] containsObject:type];
+}
+
 // "PNG", "JPEG", "MPEG-4 movie" rather than a reverse-DNS identifier.
 static NSString *TypeName(NSString *type)
 {
@@ -293,6 +306,7 @@ static NSArray *RichItems(NSArray *items, NSString **laidOut)
 @implementation FlycutPasteboardCapture {
 	BOOL droppedRepresentations;
 	BOOL skippedUnsavedFlavors;
+	BOOL inlineVideoSource;
 }
 
 @synthesize items, types, text, itemsDescription, primaryType, onlyPlainText, richItems, richText;
@@ -338,23 +352,32 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 	NSMutableArray *items = [NSMutableArray array];
 	NSMutableArray *offered = [NSMutableArray array];
 	BOOL skippedUnsaved = NO;
+	BOOL inlineVideo = count == 1;
+	NSUInteger inlineMovies = 0;
 	for ( ItemCount index = 1; index <= count; index++ ) {
 		PasteboardItemID itemId = 0;
 		CFArrayRef flavors = NULL;
 		if ( PasteboardGetItemIdentifier(pasteboard, index, &itemId) != noErr
-			|| PasteboardCopyItemFlavors(pasteboard, itemId, &flavors) != noErr || !flavors )
+			|| PasteboardCopyItemFlavors(pasteboard, itemId, &flavors) != noErr || !flavors ) {
+			inlineVideo = NO;
 			continue;
+		}
 		NSMutableArray *item = [NSMutableArray array];
 		for ( NSString *flavor in (NSArray *)flavors ) {
 			[offered addObject:flavor];
 			PasteboardFlavorFlags flags = 0;
-			PasteboardGetItemFlavorFlags(pasteboard, itemId, (CFStringRef)flavor, &flags);
+			OSStatus flagStatus = PasteboardGetItemFlavorFlags(pasteboard, itemId, (CFStringRef)flavor, &flags);
+			if ( inlineVideo && (flagStatus != noErr || ExcludesInlineMovie(flavor)
+				|| (flags & (kPasteboardFlavorPromised | kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved))) )
+				inlineVideo = NO;
 			// A flavor the copying app promised is read, which makes the app provide it, as pasting would;
 			// one macOS would only make by translating another is left out.
 			if ( flags & (kPasteboardFlavorSystemTranslated | kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved) ) {
 				skippedUnsaved |= (flags & (kPasteboardFlavorRequestOnly | kPasteboardFlavorNotSaved)) != 0;
 				continue;
 			}
+			if ( inlineVideo && IsInlineMovieType(flavor) )
+				inlineMovies++;
 			CFDataRef data = NULL;
 			if ( PasteboardCopyItemFlavorData(pasteboard, itemId, (CFStringRef)flavor, &data) == noErr && data ) {
 				[item addObject:@{@"t": flavor, @"d": (NSData *)data}];
@@ -375,6 +398,7 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 	capture->itemsDescription = [FlycutDescribePasteboardItems(items) retain];
 	capture->droppedRepresentations = DropRepresentationsBeyond(items, sizeLimit);
 	capture->skippedUnsavedFlavors = skippedUnsaved;
+	capture->inlineVideoSource = inlineVideo && inlineMovies == 1;
 	capture->items = [items retain];
 
 	BOOL plain = [items count] == 1;
@@ -442,6 +466,21 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 	return image;
 }
 
+-(NSDictionary *) recognizableVideoInStoredItems:(NSArray *)storedItems
+{
+	if ( !inlineVideoSource || [storedItems count] != 1 )
+		return nil;
+	NSDictionary *video = nil;
+	for ( NSDictionary *representation in [storedItems firstObject] ) {
+		if ( !IsInlineMovieType([representation objectForKey:@"t"]) )
+			continue;
+		if ( video || ![[representation objectForKey:@"n"] unsignedLongLongValue] )
+			return nil;
+		video = representation;
+	}
+	return video;
+}
+
 -(BOOL) rewritableWithoutLoss
 {
 	return !droppedRepresentations && !skippedUnsavedFlavors;
@@ -497,6 +536,11 @@ static void OfferText(NSArray *loaded, NSString *offeredText)
 	for ( NSMutableArray *item in loaded )
 		if ( !target && [item indexOfObjectPassingTest:^BOOL(NSDictionary *representation, NSUInteger index, BOOL *stop) {
 			return TypeConformsTo([representation objectForKey:@"t"], @"public.image");
+		}] != NSNotFound )
+			target = item;
+	for ( NSMutableArray *item in loaded )
+		if ( !target && [item indexOfObjectPassingTest:^BOOL(NSDictionary *representation, NSUInteger index, BOOL *stop) {
+			return IsInlineMovieType([representation objectForKey:@"t"]);
 		}] != NSNotFound )
 			target = item;
 	for ( NSString *type in @[kUTF8Text, kUTF16ExternalText] )

@@ -56,3 +56,8 @@ The Flycut menu allows you to select from the most recent items in the main clip
 
 The preferences panel allows you to customize a large number of settings, several of which should be documented here but will have to wait for another day.
 
+**Video OCR (Mac)**
+
+Use **Preferences > Video OCR** to read text in copied inline MOV or MP4 clips. This build does not bundle a decoder. Set the decoder field to a trusted local FFmpeg 9.1 executable (tested with Homebrew `9.1_1`, available through `/opt/homebrew/opt/ffmpeg/bin/ffmpeg` when that version is installed). FlyCut does not search `PATH` or download a decoder. Recheck compatibility if that path points to a different build.
+
+Video OCR is enabled by default when an executable is configured. The default scan covers up to 20 seconds and 12 sampled frames. FlyCut adds observations with timestamps to the original history entry; it does not follow file links or change the live clipboard for video. Use **Cancel Text Recognition** in the menu to stop. If the decoder is unavailable or recognition fails, the original copy stays unchanged.

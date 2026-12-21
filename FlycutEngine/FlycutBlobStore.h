@@ -29,6 +29,8 @@
 -(NSData *) dataAtAddress:(NSString *)address;
 -(BOOL) hasAddress:(NSString *)address;
 -(NSString *) pathForAddress:(NSString *)address;
+// The caller closes the read-only descriptor. Returns -1 for a missing or unsafe local blob.
+-(int) openLocalAddress:(NSString *)address expectedSize:(unsigned long long)size;
 
 // Puts the blob at path too, as a hard link where the file system allows and a copy where it doesn't.
 -(BOOL) exportAddress:(NSString *)address toPath:(NSString *)path;

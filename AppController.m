@@ -35,10 +35,20 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <Carbon/Carbon.h>
+#include <limits.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static const NSTimeInterval TextRecognitionTimeout = 60;
 static const NSUInteger TextRecognitionWaitingLimit = 8;
 static const NSUInteger TextRecognitionRememberedResults = 32;
+static const NSUInteger VideoRecognitionInputBytes = 64u << 20;
+static const NSUInteger VideoRecognitionOutputBytes = 32u << 20;
+static const NSUInteger VideoRecognitionPixels = 3840u * 2160u;
+enum { VideoRecognitionPresetCount = 5, VideoRecognitionDefaultPreset = 2 };
+static const NSUInteger VideoRecognitionDurations[VideoRecognitionPresetCount] = {5, 10, 20, 30, 60};
+static const NSUInteger VideoRecognitionFrameLimits[VideoRecognitionPresetCount] = {4, 8, 12, 20, 32};
 
 static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
@@ -46,6 +56,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 // the blob store (address) when its turn comes, so a waiting image takes no memory.
 @interface FlycutRecognitionRequest : NSObject
 @property (nonatomic, copy) NSString *address;
+@property (nonatomic, assign) NSUInteger videoBytes;
 // {"id", "contents", "fingerprint": the clipping as captured; "changeCount": the clipboard's then;
 // "rewritable": the clipboard can be written back from the clipping without losing anything}
 @property (nonatomic, retain) NSMutableArray *targets;
@@ -55,7 +66,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 @end
 
 @implementation FlycutRecognitionRequest
-@synthesize address, targets, level, languages, retried;
+@synthesize address, videoBytes, targets, level, languages, retried;
 
 -(void) dealloc
 {
@@ -69,6 +80,14 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
 @implementation AppController {
 	BOOL traceFirstMenuOpen;
+	FlycutVideoOCRJob *currentVideoRecognitionJob;
+	BOOL cancellingVideoRecognition;
+	BOOL quittingAfterVideoRecognition;
+	NSString *videoRecognitionIssue;
+	NSTextField *videoRecognitionStatus;
+	NSButton *videoRecognitionSwitch;
+	NSControl *videoDurationControl;
+	NSControl *videoFrameLimitControl;
 }
 
 /// Determines, through a hack of sorts, if the app is running sandboxed. The SANDBOXING define has no direct connection to being sandboxed, but this method identifies the state by looking for a directory which will have at least eight path components if sandboxed and is quite unlikely to have that many if not sandboxed. Of course, if this doesn't work for your unique case, just do a custom build with this method returning NO.
@@ -129,6 +148,10 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
         [NSNumber numberWithBool:YES],
         @"richClipboardFormats",
         @YES, @"recognizeImageText",
+        @YES, @"recognizeVideoText",
+        @(VideoRecognitionDefaultPreset), @"videoRecognitionDurationIndex",
+        @(VideoRecognitionDefaultPreset), @"videoRecognitionFrameLimitIndex",
+        @"", @"videoRecognitionDecoderPath",
         @0, @"textRecognitionLevel",
         DefaultTextRecognitionLanguages, @"textRecognitionLanguages",
         @YES, @"animateIconWhileRecognizing",
@@ -258,6 +281,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 						  withSaveSelector:@selector(savePreferencesOnDict:)
 								 forTarget:self];
 	FlycutLogStartupStage("operator.load.complete");
+	[self updateVideoRecognitionPreferences];
 
 	// We no longer get autosave from ShortcutRecorder, so let's set the recorder by hand.
 	// This follows the operator, which may have just imported the hotkey from an earlier Flycut.
@@ -812,7 +836,8 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
 -(void)setBinding:(NSString*)binding forKey:(NSString*)keyPath andOrAction:(SEL)action on:(NSControl*)newControl
 {
-	[newControl bind:binding
+	if ( keyPath )
+		[newControl bind:binding
 			toObject:[NSUserDefaults standardUserDefaults]
 		 withKeyPath:keyPath
 			 options:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES]
@@ -1047,8 +1072,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 		for ( NSControl *control in dependentControls )
 			[control setEnabled:NO];
 	} else {
-		for ( NSControl *control in dependentControls )
-			[control bind:@"enabled" toObject:[NSUserDefaults standardUserDefaults] withKeyPath:@"recognizeImageText" options:nil];
+		[[dependentControls lastObject] bind:@"enabled" toObject:[NSUserDefaults standardUserDefaults] withKeyPath:@"recognizeImageText" options:nil];
 	}
 
 	NSView *view = [[[NSView alloc] initWithFrame:paneFrame] autorelease];
@@ -1057,12 +1081,66 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	[item setLabel:@"Text Recognition"];
 	[item setView:view];
 	[tabs insertTabViewItem:item atIndex:[tabs numberOfTabViewItems] - 1];
+	[self addVideoRecognitionPreferencesToTabs:tabs frame:paneFrame];
 
 	id switcher = [[prefsPanel toolbar] delegate];
 	if ( [switcher isKindOfClass:[UKPrefsPanel class]] ) {
 		[prefsPanel setToolbar:nil];
 		[switcher mapTabsToToolbar];
 	}
+}
+
+static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString *suffix)
+{
+	NSMutableArray *titles = [NSMutableArray arrayWithCapacity:VideoRecognitionPresetCount];
+	for ( NSUInteger i = 0; i < VideoRecognitionPresetCount; i++ )
+		[titles addObject:[NSString stringWithFormat:@"%lu%@", (unsigned long)values[i], suffix]];
+	return titles;
+}
+
+-(void) addVideoRecognitionPreferencesToTabs:(NSTabView *)tabs frame:(NSRect)paneFrame
+{
+	int paneHeight = 250;
+	NSBox *pane = [[[NSBox alloc] initWithFrame:NSMakeRect(0, paneFrame.size.height - paneHeight, [appearancePanel frame].size.width, paneHeight)] autorelease];
+	[pane setTitlePosition:NSNoTitle];
+	[pane setBorderType:NSNoBorder];
+	[pane setAutoresizingMask:NSViewMinYMargin];
+
+	NSBox *row = [self preferencePanelCheckboxRowForText:@"Read text in copied MOV and MP4 videos"
+											   frameMaxY:paneHeight - 8 binding:nil action:@selector(toggleVideoRecognition:)];
+	videoRecognitionSwitch = (NSButton *)[self controlOfPreferenceRow:row];
+	[pane addSubview:row];
+	row = [self preferencePanelPopUpRowForText:@"Scan duration" items:VideoRecognitionPresetTitles(VideoRecognitionDurations, @" seconds")
+									 frameMaxY:row.frame.origin.y binding:@"videoRecognitionDurationIndex" action:nil];
+	videoDurationControl = [self controlOfPreferenceRow:row];
+	[pane addSubview:row];
+	row = [self preferencePanelPopUpRowForText:@"Frame limit" items:VideoRecognitionPresetTitles(VideoRecognitionFrameLimits, @" frames")
+									 frameMaxY:row.frame.origin.y binding:@"videoRecognitionFrameLimitIndex" action:nil];
+	videoFrameLimitControl = [self controlOfPreferenceRow:row];
+	[pane addSubview:row];
+	row = [self preferencePanelTextFieldRowForText:@"Decoder path" placeholder:@"/absolute/path/to/ffmpeg"
+										 frameMaxY:row.frame.origin.y binding:nil action:@selector(setVideoDecoderPath:)];
+	NSTextField *path = (NSTextField *)[self controlOfPreferenceRow:row];
+	[path setStringValue:[[NSUserDefaults standardUserDefaults] stringForKey:@"videoRecognitionDecoderPath"] ?: @""];
+	[pane addSubview:row];
+
+	videoRecognitionStatus = [NSTextField wrappingLabelWithString:@""];
+	[videoRecognitionStatus setFont:[NSFont labelFontOfSize:[NSFont smallSystemFontSize]]];
+	[videoRecognitionStatus setTextColor:[NSColor secondaryLabelColor]];
+	[videoRecognitionStatus setFrame:NSMakeRect(10, row.frame.origin.y - 45, pane.frame.size.width - 30, 36)];
+	[pane addSubview:videoRecognitionStatus];
+	NSTextField *note = [NSTextField wrappingLabelWithString:@"Text goes into history, not the live clipboard. Videos use the accuracy and languages in Text Recognition. Only enter the path to FFmpeg you trust."];
+	[note setFont:[NSFont labelFontOfSize:[NSFont smallSystemFontSize]]];
+	[note setTextColor:[NSColor secondaryLabelColor]];
+	[note setFrame:NSMakeRect(10, 8, pane.frame.size.width - 30, 44)];
+	[pane addSubview:note];
+
+	NSView *view = [[[NSView alloc] initWithFrame:paneFrame] autorelease];
+	[view addSubview:pane];
+	NSTabViewItem *item = [[[NSTabViewItem alloc] initWithIdentifier:@"film"] autorelease];
+	[item setLabel:@"Video OCR"];
+	[item setView:view];
+	[tabs insertTabViewItem:item atIndex:[tabs numberOfTabViewItems] - 1];
 }
 
 -(IBAction) showPreferencePanel:(id)sender
@@ -1091,6 +1169,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	[flycutOperator willShowPreferences];
 	[self showSyncServerToken];
 	[self updateSyncLabels];
+	[self updateVideoRecognitionPreferences];
 }
 
 -(void) updateSyncLabels
@@ -1505,8 +1584,9 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
                    BOOL described = nil == [capture text];
                    NSString *type = [capture primaryType];
                    // The image's text is read later, from the copy of it the clipping stored.
-                   NSData *image = items && !ownWrite && [self recognizesImageText] ? [capture recognizableImageData] : nil;
-                   NSString *imageAddress = image ? [FlycutBlobStore addressOfData:image] : nil;
+                    NSData *image = items && !ownWrite && [self recognizesImageText] ? [capture recognizableImageData] : nil;
+                    NSString *imageAddress = image ? [FlycutBlobStore addressOfData:image] : nil;
+                    NSDictionary *video = !ownWrite && !imageAddress ? [capture recognizableVideoInStoredItems:items] : nil;
                    BOOL rewritable = [capture rewritableWithoutLoss];
                    // Dispatch back to main queue to safely modify the clipping store and update UI.
                    // jcList (NSMutableArray) is not thread-safe, and concurrent access from this
@@ -1514,8 +1594,13 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
                    dispatch_async(dispatch_get_main_queue(), ^{
                        if ( ! [pbCount isEqualTo:pbBlockCount] ) {
                            BOOL added = [flycutOperator addClipping:contents ofType:type items:items contentsDescribeItems:described fromApp:[currRunningApp localizedName] withAppBundleURL:currRunningApp.bundleURL.path target:self clippingAddedSelector:@selector(updateMenu)];
-                           if ( added && imageAddress )
-                               [self recognizeTextInImageAt:imageAddress ofClipping:[flycutOperator clippingAtStackPosition] copiedAtChangeCount:capturedCount rewritable:rewritable];
+                            if ( added && imageAddress )
+                                [self recognizeTextInImageAt:imageAddress ofClipping:[flycutOperator clippingAtStackPosition] copiedAtChangeCount:capturedCount rewritable:rewritable];
+                            else if ( added && video && [jcPasteboard changeCount] == capturedCount ) {
+                                FlycutClipping *clipping = [flycutOperator clippingAtStackPosition];
+                                if ( [[clipping items] isEqual:items] && [[clipping contents] isEqual:contents] )
+                                    [self recognizeTextInVideo:video ofClipping:clipping];
+                            }
                            // The rich formats go back on the pasteboard too, unless something was copied since.
                            if ( enriched && [jcPasteboard changeCount] == capturedCount && [capture writeRichFormatsToPasteboard:jcPasteboard] ) {
                                [self setPBBlockCount:[NSNumber numberWithInt:[jcPasteboard changeCount]]];
@@ -2148,6 +2233,23 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	return [[NSUserDefaults standardUserDefaults] boolForKey:@"recognizeImageText"] && [self textRecognitionHelperPath];
 }
 
+-(NSString *) videoDecoderPath
+{
+	NSString *configured = [[NSUserDefaults standardUserDefaults] stringForKey:@"videoRecognitionDecoderPath"];
+	NSString *path = [configured length] ? configured
+		: [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Contents/Helpers/ffmpeg"];
+	if ( ![path hasPrefix:@"/"] || [path rangeOfString:@"\0" options:NSLiteralSearch].location != NSNotFound )
+		return nil;
+	char resolved[PATH_MAX];
+	struct stat file;
+	struct statfs filesystem;
+	if ( !realpath([path fileSystemRepresentation], resolved) || lstat(resolved, &file) != 0 || !S_ISREG(file.st_mode)
+		|| (file.st_uid != 0 && file.st_uid != geteuid()) || (file.st_mode & 0022) || access(resolved, X_OK) != 0
+		|| statfs(resolved, &filesystem) != 0 || !(filesystem.f_flags & MNT_LOCAL) )
+		return nil;
+	return [[NSFileManager defaultManager] stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+}
+
 -(NSString *) textRecognitionLevel
 {
 	return [[NSUserDefaults standardUserDefaults] integerForKey:@"textRecognitionLevel"] == 1 ? @"fast" : @"accurate";
@@ -2183,10 +2285,10 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 
 -(FlycutRecognitionRequest *) recognitionRequestForAddress:(NSString *)address
 {
-	if ( [[currentRecognition address] isEqualToString:address] )
+	if ( ![currentRecognition videoBytes] && [[currentRecognition address] isEqualToString:address] )
 		return currentRecognition;
 	for ( FlycutRecognitionRequest *request in recognitionQueue )
-		if ( [[request address] isEqualToString:address] )
+		if ( ![request videoBytes] && [[request address] isEqualToString:address] )
 			return request;
 	return nil;
 }
@@ -2210,11 +2312,32 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 		[[request targets] addObject:target];
 		return;
 	}
-	if ( [recognitionQueue count] >= TextRecognitionWaitingLimit )
-		[recognitionQueue removeObjectAtIndex:0];
 	request = [[[FlycutRecognitionRequest alloc] init] autorelease];
 	[request setAddress:address];
 	[request setTargets:[NSMutableArray arrayWithObject:target]];
+	[self enqueueRecognition:request];
+}
+
+-(void) recognizeTextInVideo:(NSDictionary *)video ofClipping:(FlycutClipping *)clipping
+{
+	unsigned long long bytes = [[video objectForKey:@"n"] unsignedLongLongValue];
+	if ( !bytes || bytes > VideoRecognitionInputBytes || ![[NSUserDefaults standardUserDefaults] boolForKey:@"recognizeVideoText"]
+		|| ![self textRecognitionHelperPath] || ![self videoDecoderPath] )
+		return;
+	FlycutRecognitionRequest *request = [[[FlycutRecognitionRequest alloc] init] autorelease];
+	[request setAddress:[video objectForKey:@"b"]];
+	[request setVideoBytes:(NSUInteger)bytes];
+	[request setTargets:[NSMutableArray arrayWithObject:@{ @"id": [clipping clipId], @"contents": [clipping contents],
+																   @"fingerprint": [clipping itemsFingerprint] }]];
+	[self enqueueRecognition:request];
+}
+
+-(void) enqueueRecognition:(FlycutRecognitionRequest *)request
+{
+	if ( quittingAfterVideoRecognition )
+		return;
+	if ( [recognitionQueue count] >= TextRecognitionWaitingLimit )
+		[recognitionQueue removeObjectAtIndex:0];
 	[recognitionQueue addObject:request];
 	[self startNextRecognition];
 	[self updateRecognitionIndicator];
@@ -2222,11 +2345,15 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 
 -(void) startNextRecognition
 {
-	if ( ![self recognizesImageText] )
-		[recognitionQueue removeAllObjects];
 	while ( !currentRecognition && [recognitionQueue count] ) {
 		FlycutRecognitionRequest *request = [[[recognitionQueue objectAtIndex:0] retain] autorelease];
 		[recognitionQueue removeObjectAtIndex:0];
+		if ( [request videoBytes] ) {
+			[self startVideoRecognition:request];
+			continue;
+		}
+		if ( ![self recognizesImageText] )
+			continue;
 		NSData *image = [[flycutOperator blobStore] dataAtAddress:[request address]];
 		NSString *helper = [self textRecognitionHelperPath];
 		if ( !image || !helper )
@@ -2242,6 +2369,65 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 				[self finishRecognitionWithResult:result text:text];
 		}] retain];
 	}
+}
+
+-(void) startVideoRecognition:(FlycutRecognitionRequest *)request
+{
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	if ( ![defaults boolForKey:@"recognizeVideoText"] )
+		return;
+	NSString *helper = [self textRecognitionHelperPath], *decoder = [self videoDecoderPath];
+	NSDictionary *target = [[request targets] firstObject];
+	FlycutClipping *clipping = [flycutOperator videoClippingForRecognitionTarget:target];
+	if ( !helper || !decoder || ![[clipping blobAddresses] containsObject:[request address]] )
+		return;
+	FlycutBlobStore *store = [flycutOperator blobStore];
+	NSUInteger bytes = [request videoBytes];
+	int fd = [store openLocalAddress:[request address] expectedSize:bytes];
+	if ( fd < 0 )
+		return;
+	struct stat source;
+	if ( fstat(fd, &source) != 0 ) {
+		close(fd);
+		return;
+	}
+	NSInteger duration = [defaults integerForKey:@"videoRecognitionDurationIndex"];
+	NSInteger frames = [defaults integerForKey:@"videoRecognitionFrameLimitIndex"];
+	NSUInteger seconds = VideoRecognitionDurations[duration >= 0 && duration < VideoRecognitionPresetCount ? duration : VideoRecognitionDefaultPreset];
+	NSUInteger frameLimit = VideoRecognitionFrameLimits[frames >= 0 && frames < VideoRecognitionPresetCount ? frames : VideoRecognitionDefaultPreset];
+	FlycutVideoLimits limits = { bytes, VideoRecognitionOutputBytes, VideoRecognitionPixels, frameLimit,
+		(int64_t)seconds * 1000000, clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9 + TextRecognitionTimeout };
+	FlycutVideoOCRRequest work = { {fd, decoder, limits, nil}, helper, [self textRecognitionLevel], [self textRecognitionLanguages] };
+	currentRecognition = [request retain];
+	currentVideoRecognitionJob = [[FlycutVideoOCRJob startWithRequest:work classifier:^FlycutVideoOCRClassification(NSString *raw) {
+		return [flycutOperator classifyVideoOCRText:raw];
+	} completion:^(FlycutVideoOCRResult result, NSString *text, NSError *error) {
+		if ( !cancellingVideoRecognition && [defaults boolForKey:@"recognizeVideoText"] && [[self videoDecoderPath] isEqual:decoder] ) {
+			if ( result == FlycutVideoOCRSuccess ) {
+				struct stat current;
+				int retained = [store openLocalAddress:[request address] expectedSize:bytes];
+				if ( retained >= 0 ) {
+					if ( fstat(retained, &current) == 0 && current.st_dev == source.st_dev && current.st_ino == source.st_ino
+						&& current.st_mtimespec.tv_sec == source.st_mtimespec.tv_sec && current.st_mtimespec.tv_nsec == source.st_mtimespec.tv_nsec )
+						[flycutOperator attachVideoTranscription:text toTarget:target];
+					close(retained);
+				}
+			}
+			[self reportVideoRecognitionResult:result decoderError:error];
+		}
+		[currentVideoRecognitionJob release];
+		currentVideoRecognitionJob = nil;
+		[currentRecognition release];
+		currentRecognition = nil;
+		cancellingVideoRecognition = NO;
+		if ( quittingAfterVideoRecognition ) {
+			[NSApp replyToApplicationShouldTerminate:YES];
+			return;
+		}
+		[self startNextRecognition];
+		[self updateRecognitionIndicator];
+	}] retain];
+	close(fd);
 }
 
 -(void) finishRecognitionWithResult:(FlycutVisionResult)result text:(NSString *)text
@@ -2310,25 +2496,46 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 
 -(IBAction) cancelTextRecognition:(id)sender
 {
-	recognitionGeneration++;
-	[currentRecognitionJob cancel];
-	[currentRecognitionJob release];
-	currentRecognitionJob = nil;
-	[currentRecognition release];
-	currentRecognition = nil;
 	[recognitionQueue removeAllObjects];
+	[self cancelCurrentRecognition];
 	[self updateRecognitionIndicator];
 }
 
--(NSUInteger) imagesBeingRecognized
+-(void) cancelCurrentRecognition
 {
-	return [recognitionQueue count] + (currentRecognition ? 1 : 0);
+	if ( currentVideoRecognitionJob ) {
+		cancellingVideoRecognition = YES;
+		[currentVideoRecognitionJob cancel];
+	} else {
+		recognitionGeneration++;
+		[currentRecognitionJob cancel];
+		[currentRecognitionJob release];
+		currentRecognitionJob = nil;
+		[currentRecognition release];
+		currentRecognition = nil;
+	}
+}
+
+-(void) cancelRecognitionForVideo:(BOOL)video
+{
+	[recognitionQueue removeObjectsAtIndexes:[recognitionQueue indexesOfObjectsPassingTest:^BOOL(FlycutRecognitionRequest *request, NSUInteger index, BOOL *stop) {
+		return ([request videoBytes] != 0) == video;
+	}]];
+	if ( currentRecognition && ([currentRecognition videoBytes] != 0) == video )
+		[self cancelCurrentRecognition];
+	[self startNextRecognition];
+	[self updateRecognitionIndicator];
+}
+
+-(NSUInteger) recognitionCount
+{
+	return [recognitionQueue count] + (currentRecognition && !cancellingVideoRecognition ? 1 : 0);
 }
 
 // With Reduce Motion enabled, the normal icon stays in place and dimmed while recognition runs.
 -(void) updateRecognitionIndicator
 {
-	NSUInteger count = [self imagesBeingRecognized];
+	NSUInteger count = [self recognitionCount];
 	[cancelRecognitionMenuItem setHidden:count == 0];
 	[cancelRecognitionMenuItem setTitle:[NSString stringWithFormat:@"Cancel Text Recognition (%lu)", (unsigned long)count]];
 	BOOL indicates = count > 0 && [[NSUserDefaults standardUserDefaults] boolForKey:@"animateIconWhileRecognizing"];
@@ -2349,6 +2556,10 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 
 -(void) pulseRecognitionIndicator:(NSTimer *)timer
 {
+	if ( [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion] ) {
+		[self updateRecognitionIndicator];
+		return;
+	}
 	if ( [flycutOperator storeDisabled] )
 		return;
 	static NSArray *frames;
@@ -2381,7 +2592,77 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 -(IBAction) toggleTextRecognition:(id)sender
 {
 	if ( ![self recognizesImageText] )
-		[self cancelTextRecognition:sender];
+		[self cancelRecognitionForVideo:NO];
+}
+
+-(IBAction) toggleVideoRecognition:(NSButton *)sender
+{
+	BOOL enabled = [sender state] == NSControlStateValueOn;
+	[[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"recognizeVideoText"];
+	if ( !enabled )
+		[self cancelRecognitionForVideo:YES];
+	videoRecognitionIssue = nil;
+	[self updateVideoRecognitionPreferences];
+}
+
+-(IBAction) setVideoDecoderPath:(NSTextField *)sender
+{
+	NSString *path = [[sender stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	if ( ![path isEqual:[defaults stringForKey:@"videoRecognitionDecoderPath"]] ) {
+		[defaults setObject:path forKey:@"videoRecognitionDecoderPath"];
+		videoRecognitionIssue = nil;
+		[self cancelRecognitionForVideo:YES];
+	}
+	[sender setStringValue:path];
+	[self updateVideoRecognitionPreferences];
+}
+
+-(void) updateVideoRecognitionPreferences
+{
+	if ( !videoRecognitionStatus )
+		return;
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	BOOL custom = [[defaults stringForKey:@"videoRecognitionDecoderPath"] length] != 0;
+	NSString *unavailable = nil;
+	if ( ![self textRecognitionHelperPath] )
+		unavailable = @"Video OCR unavailable: the text recognition helper is missing or unsupported.";
+	else if ( ![self videoDecoderPath] )
+		unavailable = custom ? @"Video OCR unavailable: use an absolute path to a trusted local FFmpeg executable."
+			: @"Video OCR unavailable: no bundled decoder. Enter a trusted FFmpeg path to enable it.";
+	else if ( [flycutOperator classifyVideoOCRText:@""] != FlycutVideoOCRSafe )
+		unavailable = @"Video OCR unavailable: the credential detection rules could not be loaded.";
+	BOOL enabled = !unavailable && [defaults boolForKey:@"recognizeVideoText"];
+	[videoRecognitionSwitch setEnabled:!unavailable];
+	[videoRecognitionSwitch setState:enabled ? NSControlStateValueOn : NSControlStateValueOff];
+	[videoDurationControl setEnabled:enabled];
+	[videoFrameLimitControl setEnabled:enabled];
+	[videoRecognitionStatus setStringValue:unavailable ?: (!enabled ? @"Video OCR is off." : videoRecognitionIssue ?:
+		(custom ? @"Using the configured FFmpeg executable." : @"Using the bundled FFmpeg executable."))];
+}
+
+-(void) reportVideoRecognitionResult:(FlycutVideoOCRResult)result decoderError:(NSError *)error
+{
+	switch ( result ) {
+		case FlycutVideoOCRSuccess:
+		case FlycutVideoOCRNoText:
+		case FlycutVideoOCRCancelled:
+			videoRecognitionIssue = nil;
+			break;
+		case FlycutVideoOCRDecodeFailed:
+			videoRecognitionIssue = [error code] == FlycutVideoLaunchFailed
+				? @"FFmpeg could not start. Check the decoder path. The copy was kept unchanged."
+				: @"FFmpeg couldn't read the last video. Check the FFmpeg build or try another video.";
+			break;
+		case FlycutVideoOCRTimedOut:
+		case FlycutVideoOCRVisionFailed:
+		case FlycutVideoOCRRejected:
+		case FlycutVideoOCRClassificationFailed:
+		case FlycutVideoOCRTextLimit:
+			videoRecognitionIssue = @"The last video transcription wasn't added. The copy was kept unchanged.";
+			break;
+	}
+	[self updateVideoRecognitionPreferences];
 }
 
 -(IBAction) setTextRecognitionAnimation:(id)sender
@@ -2656,6 +2937,15 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	needBezelUpdate = YES;
 	if ( index < [[NSUserDefaults standardUserDefaults] integerForKey:@"displayNum"] )
 		needMenuUpdate = YES;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)application
+{
+	if ( !currentVideoRecognitionJob )
+		return NSTerminateNow;
+	quittingAfterVideoRecognition = YES;
+	[self cancelTextRecognition:nil];
+	return NSTerminateLater;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {

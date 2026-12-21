@@ -11,6 +11,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -101,6 +102,32 @@
 {
 	NSString *path = [self pathForAddress:address];
 	return path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+}
+
+-(int) openLocalAddress:(NSString *)address expectedSize:(unsigned long long)size
+{
+	if ( !size || ![FlycutBlobStore isAddress:address] )
+		return -1;
+	int folder = open([directory fileSystemRepresentation], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if ( folder < 0 )
+		return -1;
+	struct stat parent, before, after;
+	struct statfs filesystem;
+	const char *name = [address fileSystemRepresentation];
+	uid_t owner = geteuid();
+	int fd = -1;
+	if ( fstat(folder, &parent) == 0 && parent.st_uid == owner && !(parent.st_mode & 0022)
+		&& fstatfs(folder, &filesystem) == 0 && (filesystem.f_flags & MNT_LOCAL)
+		&& fstatat(folder, name, &before, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(before.st_mode) )
+		fd = openat(folder, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+	close(folder);
+	if ( fd >= 0 && (fstat(fd, &after) != 0 || !S_ISREG(after.st_mode) || after.st_uid != owner
+		|| (after.st_mode & 0022) || after.st_dev != parent.st_dev || after.st_ino != before.st_ino
+		|| after.st_dev != before.st_dev || (unsigned long long)after.st_size != size) ) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
 }
 
 -(BOOL) exportAddress:(NSString *)address toPath:(NSString *)path

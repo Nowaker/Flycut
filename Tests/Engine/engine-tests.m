@@ -14,7 +14,9 @@
 #import "FlycutHistoryDB.h"
 #import "FlycutStore.h"
 #import "FlycutBlobStore.h"
+#include <fcntl.h>
 #include <sqlite3.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int failures = 0, checks = 0;
@@ -948,6 +950,33 @@ static void LocalOrphanSweep(void)
 	CHECK([files fileExistsAtPath:directory], "an old directory is not a blob and must not be recursively deleted");
 }
 
+static void LocalBlobDescriptor(void)
+{
+	SECTION("local blob descriptor");
+	NSFileManager *files = [NSFileManager defaultManager];
+	FlycutBlobStore *store = [[[FlycutBlobStore alloc] initWithDirectory:[scratch stringByAppendingPathComponent:@"descriptor-blobs"]] autorelease];
+	const char fixture[] = "synthetic movie bytes";
+	NSData *bytes = [NSData dataWithBytes:fixture length:sizeof fixture];
+	NSString *address = [store storeData:bytes];
+	NSString *path = [store pathForAddress:address];
+	int fd = [store openLocalAddress:address expectedSize:sizeof fixture];
+	char actual[sizeof fixture];
+	CHECK(fd >= 0 && read(fd, actual, sizeof actual) == sizeof actual && !memcmp(actual, fixture, sizeof fixture), "descriptor reads the retained bytes");
+	CHECK(fd >= 0 && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY && (fcntl(fd, F_GETFD) & FD_CLOEXEC), "descriptor is read-only and closes across exec");
+	if ( fd >= 0 ) close(fd);
+	CHECK([store openLocalAddress:address expectedSize:sizeof fixture - 1] == -1, "a changed length is rejected");
+	CHECK(chmod([path fileSystemRepresentation], 0660) == 0, "make a writable-by-group test entry");
+	CHECK([store openLocalAddress:address expectedSize:sizeof fixture] == -1, "a writable-by-group blob is rejected");
+
+	NSString *outside = [scratch stringByAppendingPathComponent:@"outside-video-blob"];
+	CHECK(chmod([path fileSystemRepresentation], 0600) == 0 && [files moveItemAtPath:path toPath:outside error:nil], "move fixture outside the blob directory");
+	CHECK([store openLocalAddress:address expectedSize:sizeof fixture] == -1, "a missing blob is rejected");
+	CHECK(symlink([outside fileSystemRepresentation], [path fileSystemRepresentation]) == 0, "seed a symlink to the exact same bytes");
+	CHECK([store openLocalAddress:address expectedSize:sizeof fixture] == -1, "a matching symlink is still rejected");
+	CHECK(unlink([path fileSystemRepresentation]) == 0 && mkfifo([path fileSystemRepresentation], 0600) == 0, "seed a FIFO at the blob address");
+	CHECK([store openLocalAddress:address expectedSize:sizeof fixture] == -1, "a FIFO is rejected without waiting for a writer");
+}
+
 int main(int argc, const char *argv[])
 {
 	@autoreleasepool {
@@ -966,6 +995,7 @@ int main(int argc, const char *argv[])
 		scratch = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"flycut-engine-tests-%d", getpid()]];
 		[[NSFileManager defaultManager] createDirectoryAtPath:scratch withIntermediateDirectories:YES attributes:nil error:nil];
 		LocalOrphanSweep();
+		LocalBlobDescriptor();
 		ClassPrecedence();
 		SyncClassesAndPurges();
 		PersistedRewriteCheckpoint();
