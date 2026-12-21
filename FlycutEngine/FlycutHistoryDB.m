@@ -64,6 +64,12 @@ static const int kSchemaVersion = 5;
 	return YES;
 }
 
+-(NSString *) databasePath
+{
+	const char *path = sqlite3_db_filename(db, "main");
+	return path && *path ? [[NSFileManager defaultManager] stringWithFileSystemRepresentation:path length:strlen(path)] : nil;
+}
+
 -(int) schemaVersion
 {
 	sqlite3_stmt *statement = NULL;

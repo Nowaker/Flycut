@@ -504,7 +504,56 @@ static void FailedAppendBlocksUpload(void)
 	CHECK(!PrepareLog(machine.sync), "a repaired path does not prove a failed put was logged");
 	[machine.sync stop];
 	TestMachine *reopened = [[[TestMachine alloc] initNamed:@"failed-append" folder:folder crypto:nil] autorelease];
+	NSString *writeKey = [@"sync-own-log-write:" stringByAppendingString:path];
+	CHECK([[reopened.db metaValueForKey:writeKey] isEqual:@"pending"], "new sync instance starts with the persisted pending marker");
+	FlycutClipping *beforeStart = [reopened copyText:@"synthetic save before deferred start"];
+	[reopened.sync store:reopened.history didSaveClipping:beforeStart];
+	CHECK([[reopened.db metaValueForKey:writeKey] isEqual:@"pending"] && [[NSData dataWithContentsOfFile:path] isEqual:[NSData data]],
+		"save and edit before start cannot overwrite the pending marker or append");
 	CHECK([reopened.sync start] && !PrepareLog(reopened.sync), "a fresh sync instance still refuses to upload the incomplete history");
+	[reopened.sync stop];
+}
+
+static void AppendRechecksPendingMarker(void)
+{
+	SECTION("append rechecks a marker written after sync initialization");
+	NSString *folder = ScratchPath(@"late-pending");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "late marker fixture exists");
+	NSString *path = [folder stringByAppendingPathComponent:@"late-pending.jsonl"];
+	CHECK([[NSData data] writeToFile:path atomically:YES], "seeded an empty own log");
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"late-pending" folder:folder crypto:nil] autorelease];
+	NSString *key = [@"sync-own-log-write:" stringByAppendingString:path];
+	CHECK([machine.db setMetaValue:@"pending" forKey:key], "wrote a pending marker after constructing sync");
+	[machine copyText:@"synthetic save after the pending marker"];
+	CHECK([[machine.db metaValueForKey:key] isEqual:@"pending"] && [[NSData dataWithContentsOfFile:path] isEqual:[NSData data]],
+		"append observes the newly pending marker and leaves the log unchanged");
+	CHECK([machine.sync start] && !PrepareLog(machine.sync), "newly pending state denies upload");
+	[machine.sync stop];
+}
+
+static void RejectedSQLiteLatchSurvivesReopen(void)
+{
+	SECTION("local file latch survives when SQLite rejects both pending writes");
+	NSString *folder = ScratchPath(@"sqlite-latch");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "SQLite latch fixture exists");
+	NSString *path = [folder stringByAppendingPathComponent:@"sqlite-latch.jsonl"];
+	NSString *key = [@"sync-own-log-write:" stringByAppendingString:path];
+	CHECK([[NSData data] writeToFile:path atomically:YES], "seeded an existing own log");
+	@autoreleasepool {
+		TestMachine *machine = [[[TestMachine alloc] initNamed:@"sqlite-latch" folder:folder crypto:nil] autorelease];
+		sqlite3 *db = NULL;
+		CHECK(sqlite3_open([ScratchPath(@"sqlite-latch.sqlite") fileSystemRepresentation], &db) == SQLITE_OK, "opened synthetic SQLite for error injection");
+		CHECK(sqlite3_exec(db, "CREATE TRIGGER reject_pending BEFORE INSERT ON meta WHEN new.key LIKE 'sync-own-log-write:%' AND new.value = 'pending' BEGIN SELECT RAISE(ABORT, 'synthetic pending write failure'); END", NULL, NULL, NULL) == SQLITE_OK, "SQLite rejects every attempt to persist pending");
+		[machine copyText:@"synthetic local save while SQLite rejects the marker"];
+		CHECK([machine.db metaValueForKey:key] == nil && [[NSData dataWithContentsOfFile:path] isEqual:[NSData data]], "neither SQLite nor the log recorded the append");
+		CHECK([machine.sync start] && !PrepareLog(machine.sync), "current instance denies upload");
+		[machine.sync stop];
+		CHECK(sqlite3_exec(db, "DROP TRIGGER reject_pending", NULL, NULL, NULL) == SQLITE_OK && sqlite3_close(db) == SQLITE_OK, "SQLite faults cleared before reopening");
+	}
+	TestMachine *reopened = [[[TestMachine alloc] initNamed:@"sqlite-latch" folder:folder crypto:nil] autorelease];
+	[reopened copyText:@"synthetic pre-start save after SQLite recovered"];
+	CHECK([[NSData dataWithContentsOfFile:path] isEqual:[NSData data]], "fallback blocks a save before start after reopening");
+	CHECK([reopened.sync start] && !PrepareLog(reopened.sync), "fallback survives reopening with healthy SQLite and a valid log");
 	[reopened.sync stop];
 }
 
@@ -833,6 +882,8 @@ int main(int argc, const char *argv[])
 		MirrorWaitsForApprovedSnapshot();
 		FirstExportAppliesPeerDeletions();
 		FailedAppendBlocksUpload();
+		AppendRechecksPendingMarker();
+		RejectedSQLiteLatchSurvivesReopen();
 		IncompletePollRevokesPermit();
 		BootstrapRejectsUnencodableHistory();
 		CompleteLinesFromShortWriteCannotUpload();

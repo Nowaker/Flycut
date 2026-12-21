@@ -203,6 +203,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	purgedTexts = [[NSMutableArray alloc] init];
 	uploadWaiters = [[NSMutableArray alloc] init];
 	appendedSinceValidation = [[NSMutableData alloc] init];
+	[self loadLocalWriteLatch];
 	needsInitialExport = ![[NSFileManager defaultManager] fileExistsAtPath:[self ownLogPath]]
 		|| [[historyDB metaValueForKey:[self initialExportKey]] isEqual:@"pending"];
 	if ( needsInitialExport )
@@ -245,6 +246,47 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	return [@"sync-own-log-write:" stringByAppendingString:[self ownLogPath]];
 }
 
+-(NSString *) localWriteFallbackPath
+{
+	NSString *database = [historyDB databasePath];
+	if ( !database )
+		return nil;
+	NSString *scope = [FlycutBlobStore addressOfData:[[self ownLogPath] dataUsingEncoding:NSUTF8StringEncoding]];
+	return [database stringByAppendingFormat:@".sync-write-%@.pending", scope];
+}
+
+-(void) loadLocalWriteLatch
+{
+	if ( localWriteFailed )
+		return;
+	NSString *writeState = nil;
+	localWriteFailed = ![historyDB readMetaValue:&writeState forKey:[self localWriteKey]]
+		|| (writeState && ![writeState isEqual:@"complete"]);
+	NSString *fallback = [self localWriteFallbackPath];
+	struct stat st;
+	if ( fallback && (lstat([fallback fileSystemRepresentation], &st) == 0 || errno != ENOENT) )
+		localWriteFailed = YES;
+	if ( localWriteFailed )
+		[self setLastError:@"sync history has an unfinished local write; uploads are paused"];
+}
+
+-(BOOL) persistLocalWriteFallback
+{
+	NSString *path = [self localWriteFallbackPath];
+	if ( !path )
+		return NO;
+	int fd = open([path fileSystemRepresentation], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	if ( fd < 0 )
+		return errno == EEXIST;
+	BOOL saved = fsync(fd) == 0;
+	saved = close(fd) == 0 && saved;
+	fd = open([[path stringByDeletingLastPathComponent] fileSystemRepresentation], O_RDONLY | O_DIRECTORY);
+	if ( fd < 0 )
+		return NO;
+	saved = fsync(fd) == 0 && saved;
+	return close(fd) == 0 && saved;
+}
+
 -(FlycutStore *) storeForList:(FlycutHistoryList)list
 {
 	return list == FlycutHistoryListFavorites ? favoritesStore : clippingStore;
@@ -273,12 +315,10 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[self setLastError:[NSString stringWithFormat:@"sync folder %@ is not writable", folder]];
 		return NO;
 	}
-	[self setLastError:nil];
+	if ( !localWriteFailed )
+		[self setLastError:nil];
 	stopped = NO;
-	NSString *writeState = nil;
-	localWriteFailed |= ![historyDB readMetaValue:&writeState forKey:[self localWriteKey]] || [writeState isEqual:@"pending"];
-	if ( localWriteFailed )
-		[self setLastError:@"sync history has an unfinished local write; uploads are paused"];
+	[self loadLocalWriteLatch];
 	started = YES;
 	startupMaintenance = YES;
 	[self pollTimerFired:nil];
@@ -351,14 +391,17 @@ static NSString *PurgeKey(int list, NSString *clipId)
 {
 	localWriteFailed = YES;
 	ready = NO;
-	[historyDB setMetaValue:@"pending" forKey:[self localWriteKey]];
-	[self setLastError:@"sync history has an unfinished local write; uploads are paused"];
+	BOOL recorded = [historyDB setMetaValue:@"pending" forKey:[self localWriteKey]] || [self persistLocalWriteFallback];
+	[self setLastError:recorded ? @"sync history has an unfinished local write; uploads are paused"
+		: @"uploads are paused, but the unfinished local write could not be recorded for restart"];
 	[self finishOwnLogWaiters:nil identity:nil];
 }
 
 // An interrupted or short write can end on a newline. Keep the intent until every byte reaches disk.
 -(BOOL) appendToOwnLog:(NSData *)lines
 {
+	if ( !stopped )
+		[self loadLocalWriteLatch];
 	if ( stopped || localWriteFailed )
 		return NO;
 	if ( !lines ) {

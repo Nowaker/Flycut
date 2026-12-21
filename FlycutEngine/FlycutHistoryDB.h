@@ -24,6 +24,7 @@ typedef struct {
 
 // Returns nil if the database cannot be opened or created.
 -(instancetype) initWithPath:(NSString *)path;
+@property (nonatomic, readonly) NSString *databasePath;
 
 -(NSArray *) clippingsInList:(FlycutHistoryList)list withDisplayLength:(int)displayLength;
 -(void) replaceList:(FlycutHistoryList)list withClippings:(NSArray *)clippings;
