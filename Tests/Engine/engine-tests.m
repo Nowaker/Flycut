@@ -557,6 +557,49 @@ static void RejectedSQLiteLatchSurvivesReopen(void)
 	[reopened.sync stop];
 }
 
+@interface UnreadableWriteLatchDB : FlycutHistoryDB
+@end
+
+@implementation UnreadableWriteLatchDB
+-(BOOL) readMetaValue:(NSString **)value forKey:(NSString *)key
+{
+	if ( [key hasPrefix:@"sync-own-log-write:"] ) {
+		*value = nil;
+		return NO;
+	}
+	return [super readMetaValue:value forKey:key];
+}
+@end
+
+static void UnreadableLatchWithLocalSaveSurvivesReopen(void)
+{
+	SECTION("unreadable local write latch is recorded when a pre-start save cannot sync");
+	NSString *name = @"unreadable-latch";
+	NSString *folder = ScratchPath(name);
+	NSString *path = [folder stringByAppendingPathComponent:@"unreadable-latch.jsonl"];
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]
+		&& [[NSData data] writeToFile:path atomically:YES], "seeded a valid empty own log");
+	@autoreleasepool {
+		FlycutHistoryDB *db = [[[UnreadableWriteLatchDB alloc] initWithPath:ScratchPath(@"unreadable-latch.sqlite")] autorelease];
+		CHECK([db setMetaValue:name forKey:@"sync-machine-id"], "seeded the synthetic machine id");
+		FlycutStore *history = [[[FlycutStore alloc] initRemembering:10 displaying:10 withDisplayLength:40] autorelease];
+		FlycutStore *favorites = [[[FlycutStore alloc] initRemembering:10 displaying:10 withDisplayLength:40] autorelease];
+		favorites.persistenceListId = FlycutHistoryListFavorites;
+		FlycutFolderSync *sync = [[[FlycutFolderSync alloc] initWithFolder:folder historyDB:db clippingStore:history favoritesStore:favorites] autorelease];
+		history.persistence = sync;
+		[history addClipping:@"synthetic save behind unreadable latch" ofType:@"public.utf8-plain-text" fromAppLocalizedName:nil fromAppBundleURL:nil atTimestamp:1];
+		CHECK([[db clippingsInList:FlycutHistoryListClippings withDisplayLength:40] count] == 1
+			&& [[NSData dataWithContentsOfFile:path] isEqual:[NSData data]], "save reaches SQLite but not the sync log");
+		CHECK([sync start] && !PrepareLog(sync), "unreadable state blocks upload in the current instance");
+		[sync stop];
+		history.persistence = nil;
+	}
+	TestMachine *reopened = [[[TestMachine alloc] initNamed:name folder:folder crypto:nil] autorelease];
+	CHECK([[reopened.db metaValueForKey:[@"sync-own-log-write:" stringByAppendingString:path]] isEqual:@"pending"], "healthy reopen finds the write block persisted");
+	CHECK([reopened.sync start] && !PrepareLog(reopened.sync), "healthy reopen cannot upload the log missing the saved event");
+	[reopened.sync stop];
+}
+
 static void IncompletePollRevokesPermit(void)
 {
 	SECTION("a newer incomplete peer poll revokes a validated upload permit");
@@ -884,6 +927,7 @@ int main(int argc, const char *argv[])
 		FailedAppendBlocksUpload();
 		AppendRechecksPendingMarker();
 		RejectedSQLiteLatchSurvivesReopen();
+		UnreadableLatchWithLocalSaveSurvivesReopen();
 		IncompletePollRevokesPermit();
 		BootstrapRejectsUnencodableHistory();
 		CompleteLinesFromShortWriteCannotUpload();

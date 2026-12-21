@@ -127,6 +127,7 @@ static NSString *HexString(NSData *data)
 	BOOL ownLogNeedsRewrite;
 	NSMutableArray *purgedTexts;	// of clippings purged by other machines in this poll
 	BOOL started, stopped, ready, needsInitialExport, maintainingOwnLog, startupMaintenance, pollComplete, localWriteFailed;
+	BOOL localWriteBlockNeedsRecording;
 	NSUInteger lifetime, logRevision, incompletePollRevision;
 	NSMutableArray *uploadWaiters;
 	NSArray *validatedIdentity;
@@ -260,14 +261,17 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	if ( localWriteFailed )
 		return;
 	NSString *writeState = nil;
-	localWriteFailed = ![historyDB readMetaValue:&writeState forKey:[self localWriteKey]]
-		|| (writeState && ![writeState isEqual:@"complete"]);
+	BOOL read = [historyDB readMetaValue:&writeState forKey:[self localWriteKey]];
+	BOOL knownPending = read && writeState && ![writeState isEqual:@"complete"];
 	NSString *fallback = [self localWriteFallbackPath];
 	struct stat st;
-	if ( fallback && (lstat([fallback fileSystemRepresentation], &st) == 0 || errno != ENOENT) )
-		localWriteFailed = YES;
+	int result = fallback ? lstat([fallback fileSystemRepresentation], &st) : -1;
+	BOOL fallbackUnreadable = fallback && result != 0 && errno != ENOENT;
+	localWriteBlockNeedsRecording = !knownPending && result != 0 && (!read || fallbackUnreadable);
+	localWriteFailed = knownPending || result == 0 || localWriteBlockNeedsRecording;
 	if ( localWriteFailed )
-		[self setLastError:@"sync history has an unfinished local write; uploads are paused"];
+		[self setLastError:localWriteBlockNeedsRecording ? @"cannot read sync write state; uploads are paused"
+			: @"sync history has an unfinished local write; uploads are paused"];
 }
 
 -(BOOL) persistLocalWriteFallback
@@ -392,24 +396,34 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	localWriteFailed = YES;
 	ready = NO;
 	BOOL recorded = [historyDB setMetaValue:@"pending" forKey:[self localWriteKey]] || [self persistLocalWriteFallback];
+	localWriteBlockNeedsRecording = !recorded;
 	[self setLastError:recorded ? @"sync history has an unfinished local write; uploads are paused"
 		: @"uploads are paused, but the unfinished local write could not be recorded for restart"];
 	[self finishOwnLogWaiters:nil identity:nil];
 }
 
+-(BOOL) mayRecordLocalEvent
+{
+	if ( stopped )
+		return NO;
+	if ( localWriteBlockNeedsRecording )
+		[self failLocalWrite];
+	return !localWriteFailed;
+}
+
 // An interrupted or short write can end on a newline. Keep the intent until every byte reaches disk.
 -(BOOL) appendToOwnLog:(NSData *)lines
 {
+	if ( lines && [lines length] == 0 )
+		return !stopped && !localWriteFailed;
 	if ( !stopped )
 		[self loadLocalWriteLatch];
-	if ( stopped || localWriteFailed )
+	if ( ![self mayRecordLocalEvent] )
 		return NO;
 	if ( !lines ) {
 		[self failLocalWrite];
 		return NO;
 	}
-	if ( [lines length] == 0 )
-		return YES;
 	logRevision++;
 	if ( ![historyDB setMetaValue:@"pending" forKey:[self localWriteKey]] ) {
 		[self failLocalWrite];
@@ -597,7 +611,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 - (void)store:(FlycutStore *)store didSaveClipping:(FlycutClipping *)clipping
 {
 	[historyDB store:store didSaveClipping:clipping];
-	if ( !stopped && !localWriteFailed && !applyingRemoteChanges && !needsInitialExport ) {
+	if ( !applyingRemoteChanges && [self mayRecordLocalEvent] && !needsInitialExport ) {
 		NSDictionary *event = [self localPutOfClipping:clipping inList:[store persistenceListId]];
 		if ( [self appendToOwnLog:[self lineForEvent:event]] )
 			[self recordExportedPut:event];
@@ -607,7 +621,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 - (void)store:(FlycutStore *)store didRemoveClippings:(NSArray *)clippings
 {
 	[historyDB store:store didRemoveClippings:clippings];
-	if ( stopped || localWriteFailed || applyingRemoteChanges )
+	if ( applyingRemoteChanges || [clippings count] == 0 || ![self mayRecordLocalEvent] )
 		return;
 
 	FlycutHistoryList list = [store persistenceListId];
@@ -730,7 +744,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 - (void)storeDidClear:(FlycutStore *)store
 {
 	[historyDB storeDidClear:store];
-	if ( stopped || localWriteFailed || applyingRemoteChanges )
+	if ( applyingRemoteChanges || ![self mayRecordLocalEvent] )
 		return;
 
 	// The clear covers everything this machine has seen in the list, whatever the other machines' clocks say.
