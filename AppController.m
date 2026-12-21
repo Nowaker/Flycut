@@ -1498,7 +1498,10 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
                    if ( enriched )
                        contents = [capture richText] ?: contents;
                    // A plain-text copy is all in its contents; anything more is kept with it.
-                   NSArray *items = [capture onlyPlainText] ? nil : [capture clippingItemsStoredIn:[flycutOperator blobStore]];
+                   BOOL plainText = [capture onlyPlainText];
+                   FlycutBlobStore *store = plainText ? nil : [flycutOperator blobStore];
+                   [store beginBlobHandoff];
+                   NSArray *items = plainText ? nil : [capture clippingItemsStoredIn:store];
                    BOOL described = nil == [capture text];
                    NSString *type = [capture primaryType];
                    // The image's text is read later, from the copy of it the clipping stored.
@@ -1520,6 +1523,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
                                pbCount = [[NSNumber numberWithInt:[jcPasteboard changeCount]] retain];
                            }
                        }
+                       [store endBlobHandoff];
                    });
                }
             });

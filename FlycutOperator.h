@@ -75,7 +75,6 @@
 // Main thread only. A missing or changed clipping is never recreated.
 -(FlycutClipping *)attachTranscription:(NSString *)transcription toClippingID:(NSString *)identifier expectedContents:(NSString *)expectedContents expectedItemsFingerprint:(NSString *)expectedItemsFingerprint;
 -(FlycutBlobStore *)blobStore;
--(void)removeUnusedBlobs;
 // The server sync, while history syncs through a server; nil otherwise.
 -(FlycutServerMirror *)serverMirror;
 // Keeps the pasteboard data clippings use under historyBinaryLimitMB (see FlycutBlobStore for which goes).

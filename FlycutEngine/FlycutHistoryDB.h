@@ -27,6 +27,7 @@ typedef struct {
 @property (nonatomic, readonly) NSString *databasePath;
 
 -(NSArray *) clippingsInList:(FlycutHistoryList)list withDisplayLength:(int)displayLength;
+-(NSArray *) clippingsInList:(FlycutHistoryList)list withDisplayLength:(int)displayLength complete:(BOOL *)complete;
 -(void) replaceList:(FlycutHistoryList)list withClippings:(NSArray *)clippings;
 -(void) clearAll;
 

@@ -13,6 +13,7 @@
 #import "FlycutServerMirror.h"
 #import "FlycutHistoryDB.h"
 #import "FlycutStore.h"
+#import "FlycutBlobStore.h"
 #include <sqlite3.h>
 #include <unistd.h>
 
@@ -902,6 +903,51 @@ static void DialogModel(void)
 	CHECK([[server entriesToPurge] count] == 1 + 2 + 3 + 1, "every selected server entry is purged");
 }
 
+static void LocalOrphanSweep(void)
+{
+	SECTION("local orphan sweep");
+	NSFileManager *files = [NSFileManager defaultManager];
+	FlycutBlobStore *store = [[[FlycutBlobStore alloc] initWithDirectory:[scratch stringByAppendingPathComponent:@"local-orphans"]] autorelease];
+	NSData *(^bytes)(NSString *) = ^NSData *(NSString *text) { return [text dataUsingEncoding:NSUTF8StringEncoding]; };
+	NSDate *old = [NSDate dateWithTimeIntervalSinceNow:-1200];
+	BOOL (^age)(NSString *) = ^BOOL(NSString *path) { return [files setAttributes:@{NSFileModificationDate: old} ofItemAtPath:path error:nil]; };
+	NSString *orphan = [store storeData:bytes(@"old unreferenced")];
+	NSString *kept = [store storeData:bytes(@"old referenced")];
+	NSString *young = [store storeData:bytes(@"new unreferenced")];
+	NSString *replaced = [store storeData:bytes(@"replaced with the same bytes")];
+	NSString *inFlight = [store storeData:bytes(@"old data reused by a new clipping")];
+	NSString *partial = [[store directory] stringByAppendingPathComponent:@".abandoned.partial"];
+	NSString *directory = [store pathForAddress:[FlycutBlobStore addressOfData:bytes(@"non-regular")]];
+	CHECK(orphan && kept && young && replaced && inFlight && age([store pathForAddress:orphan]) && age([store pathForAddress:kept])
+		&& age([store pathForAddress:replaced]) && age([store pathForAddress:inFlight]), "seed old and young blobs");
+	CHECK([files createDirectoryAtPath:directory withIntermediateDirectories:NO attributes:nil error:nil] && age(directory), "seed old non-regular entry");
+	CHECK([bytes(@"abandoned") writeToFile:partial atomically:NO] && age(partial), "seed old partial");
+	NSString *hardLink = [scratch stringByAppendingPathComponent:@"old-linked-copy"];
+	CHECK([files linkItemAtPath:[store pathForAddress:inFlight] toPath:hardLink error:nil], "link old data without refreshing its mtime");
+
+	NSArray *candidates = [store orphanCandidatesOlderThan:600 excluding:[NSSet set]];
+	CHECK([candidates count] == 5, "scan finds exactly the four aged blobs and aged partial");
+	NSString *renamed = [[store directory] stringByAppendingPathComponent:@"original-replaced"];
+	CHECK([files moveItemAtPath:[store pathForAddress:replaced] toPath:renamed error:nil]
+		&& [[store storeData:bytes(@"replaced with the same bytes")] isEqual:replaced] && age([store pathForAddress:replaced]), "replace a candidate with equally old, equal-length data at the same name");
+	NSString *newAfterScan = [store storeData:bytes(@"new after enumeration")];
+
+	[store beginBlobHandoff];
+	CHECK([[store storeData:bytes(@"old data reused by a new clipping")] isEqual:inFlight], "dedup reuses the aged hard-linked file");
+	[store removeOrphanCandidates:candidates keeping:[NSSet setWithObject:kept]];
+	CHECK([[store dataAtAddress:inFlight] isEqual:bytes(@"old data reused by a new clipping")], "sweep cannot delete data before its clipping is published");
+	[store endBlobHandoff];
+
+	NSSet *published = [NSSet setWithArray:@[kept, inFlight]];
+	CHECK([store removeOrphanCandidates:candidates keeping:published] == 2, "a fresh keep set allows only the old orphan and abandoned partial to be removed");
+	CHECK(![store hasAddress:orphan], "old orphan is removed");
+	CHECK(![files fileExistsAtPath:partial], "old partial is removed");
+	CHECK([store hasAddress:kept] && [store hasAddress:inFlight], "old and newly published references both survive");
+	CHECK([store hasAddress:young] && [store hasAddress:newAfterScan], "data written inside the grace period or after enumeration survives");
+	CHECK([store hasAddress:replaced], "stale candidate cannot unlink a replacement at the same name");
+	CHECK([files fileExistsAtPath:directory], "an old directory is not a blob and must not be recursively deleted");
+}
+
 int main(int argc, const char *argv[])
 {
 	@autoreleasepool {
@@ -919,6 +965,7 @@ int main(int argc, const char *argv[])
 		ContentIds();
 		scratch = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"flycut-engine-tests-%d", getpid()]];
 		[[NSFileManager defaultManager] createDirectoryAtPath:scratch withIntermediateDirectories:YES attributes:nil error:nil];
+		LocalOrphanSweep();
 		ClassPrecedence();
 		SyncClassesAndPurges();
 		PersistedRewriteCheckpoint();

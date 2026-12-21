@@ -9,10 +9,31 @@
 #import "FlycutBlobStore.h"
 #import "FlycutClipping.h"
 #import <CommonCrypto/CommonDigest.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-@implementation FlycutBlobStore
+@interface FlycutOrphanBlob : NSObject {
+@public
+	NSString *name;
+	dev_t directoryDevice;
+	ino_t directoryInode;
+	struct stat identity;
+}
+@end
+
+@implementation FlycutOrphanBlob
+-(void) dealloc
+{
+	[name release];
+	[super dealloc];
+}
+@end
+
+@implementation FlycutBlobStore {
+	NSUInteger blobHandoffs;
+}
 
 @synthesize directory;
 
@@ -99,20 +120,88 @@
 	return NO;
 }
 
--(NSUInteger) removeBlobsExcept:(NSSet *)keep olderThan:(NSTimeInterval)minimumAge
+-(void) beginBlobHandoff
+{
+	@synchronized (self) {
+		blobHandoffs++;
+	}
+}
+
+-(void) endBlobHandoff
+{
+	@synchronized (self) {
+		NSAssert(blobHandoffs > 0, @"Unbalanced blob handoff");
+		blobHandoffs--;
+	}
+}
+
+-(NSArray<FlycutOrphanBlob *> *) orphanCandidatesOlderThan:(NSTimeInterval)minimumAge excluding:(NSSet *)keep
+{
+	NSMutableArray *candidates = [NSMutableArray array];
+	int fd = open([directory fileSystemRepresentation], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if ( fd < 0 )
+		return candidates;
+	struct stat parent;
+	DIR *entries = fstat(fd, &parent) == 0 ? fdopendir(fd) : NULL;
+	if ( !entries ) {
+		close(fd);
+		return candidates;
+	}
+	NSTimeInterval cutoff = [[NSDate date] timeIntervalSince1970] - minimumAge;
+	struct dirent *entry;
+	while ( (entry = readdir(entries)) ) {
+		@autoreleasepool {
+			NSString *name = [NSString stringWithUTF8String:entry->d_name];
+			if ( (![name hasSuffix:@".partial"] && ![FlycutBlobStore isAddress:name]) || [keep containsObject:name] )
+				continue;
+			struct stat file;
+			if ( fstatat(fd, entry->d_name, &file, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(file.st_mode)
+				|| file.st_mtimespec.tv_sec + file.st_mtimespec.tv_nsec / 1e9 > cutoff )
+				continue;
+			FlycutOrphanBlob *candidate = [[FlycutOrphanBlob alloc] init];
+			candidate->name = [name copy];
+			candidate->directoryDevice = parent.st_dev;
+			candidate->directoryInode = parent.st_ino;
+			candidate->identity = file;
+			[candidates addObject:candidate];
+			[candidate release];
+		}
+	}
+	closedir(entries);
+	return candidates;
+}
+
+static BOOL SameTime(struct timespec a, struct timespec b)
+{
+	return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+}
+
+-(NSUInteger) removeOrphanCandidates:(NSArray<FlycutOrphanBlob *> *)candidates keeping:(NSSet *)keep
 {
 	NSUInteger removed = 0;
-	NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-minimumAge];
-	for ( NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:nil] ) {
-		BOOL partial = [name hasSuffix:@".partial"];
-		if ( !partial && (![FlycutBlobStore isAddress:name] || [keep containsObject:name]) )
-			continue;
-		NSString *path = [directory stringByAppendingPathComponent:name];
-		NSDate *modified = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileModificationDate];
-		if ( modified && [modified compare:cutoff] == NSOrderedDescending )
-			continue;
-		if ( [[NSFileManager defaultManager] removeItemAtPath:path error:nil] )
-			removed++;
+	@synchronized (self) {
+		if ( blobHandoffs || ![candidates count] || !keep )
+			return 0;
+		int fd = open([directory fileSystemRepresentation], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if ( fd < 0 )
+			return 0;
+		struct stat parent;
+		if ( fstat(fd, &parent) == 0 )
+			for ( FlycutOrphanBlob *candidate in candidates ) {
+				if ( parent.st_dev != candidate->directoryDevice || parent.st_ino != candidate->directoryInode
+					|| [keep containsObject:candidate->name] )
+					continue;
+				const char *name = [candidate->name fileSystemRepresentation];
+				struct stat file, original = candidate->identity;
+				if ( fstatat(fd, name, &file, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(file.st_mode)
+					|| file.st_dev != original.st_dev || file.st_ino != original.st_ino || file.st_size != original.st_size
+					|| !SameTime(file.st_birthtimespec, original.st_birthtimespec)
+					|| !SameTime(file.st_mtimespec, original.st_mtimespec) || !SameTime(file.st_ctimespec, original.st_ctimespec) )
+					continue;
+				if ( unlinkat(fd, name, 0) == 0 )
+					removed++;
+			}
+		close(fd);
 	}
 	return removed;
 }

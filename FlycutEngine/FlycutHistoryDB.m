@@ -246,13 +246,22 @@ static NSArray *ItemsFromJSON(NSString *json)
 
 -(NSArray *) clippingsInList:(FlycutHistoryList)list withDisplayLength:(int)displayLength
 {
+	return [self clippingsInList:list withDisplayLength:displayLength complete:NULL];
+}
+
+-(NSArray *) clippingsInList:(FlycutHistoryList)list withDisplayLength:(int)displayLength complete:(BOOL *)complete
+{
+	if ( complete )
+		*complete = NO;
 	NSMutableArray *clippings = [NSMutableArray array];
 	sqlite3_stmt *statement = NULL;
 	if ( ![self prepare:"SELECT id, rank, contents, type, app_name, app_bundle_path, timestamp, items, described, recognized_text FROM clips WHERE list = ? ORDER BY rank DESC" into:&statement] )
 		return clippings;
 
 	sqlite3_bind_int(statement, 1, list);
-	while ( sqlite3_step(statement) == SQLITE_ROW ) {
+	int result;
+	BOOL allItemsReadable = YES;
+	while ( (result = sqlite3_step(statement)) == SQLITE_ROW ) {
 		FlycutClipping *clipping = [[FlycutClipping alloc] initWithContents:columnString(statement, 2) ?: @""
 																   withType:columnString(statement, 3)
 														  withDisplayLength:displayLength
@@ -261,13 +270,19 @@ static NSArray *ItemsFromJSON(NSString *json)
 															  withTimestamp:(NSInteger)sqlite3_column_int64(statement, 6)];
 		[clipping setClipId:columnString(statement, 0)];
 		[clipping setRank:sqlite3_column_double(statement, 1)];
-		[clipping setItems:ItemsFromJSON(columnString(statement, 7))];
+		BOOL hasStoredItems = complete && sqlite3_column_type(statement, 7) != SQLITE_NULL;
+		NSArray *items = ItemsFromJSON(columnString(statement, 7));
+		if ( hasStoredItems && !items )
+			allItemsReadable = NO;
+		[clipping setItems:items];
 		[clipping setContentsDescribeItems:sqlite3_column_int(statement, 8) != 0];
 		[clipping setHasRecognizedText:sqlite3_column_int(statement, 9) != 0];
 		[clippings addObject:clipping];
 		[clipping release];
 	}
 	sqlite3_finalize(statement);
+	if ( complete )
+		*complete = result == SQLITE_DONE && allItemsReadable;
 	return clippings;
 }
 

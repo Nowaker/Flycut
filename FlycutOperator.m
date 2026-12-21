@@ -32,6 +32,11 @@
 	NSDateFormatter *dateFormatterForDirectory;
 	NSMutableDictionary *restoringData;	// clip id -> blocks waiting for its data to come back from the server
 	BOOL enforcingBinaryLimit;
+#ifdef FLYCUT_MAC
+	BOOL orphanSweepInProgress;
+	BOOL orphanSweepHasLoadedReferences;
+	BOOL terminating;
+#endif
 }
 
 - (id)init
@@ -114,8 +119,7 @@
 	[self pruneExpiredClippings];
 #ifdef FLYCUT_MAC
 	FlycutLogStartupStage("operator.expiry.complete");
-	[self removeUnusedBlobs];
-	FlycutLogStartupStage("operator.orphan-sweep.complete");
+	[self scheduleUnusedBlobSweepTracingStartup:FlycutStartupDiagnosticsEnabled()];
 	[self enforceBinaryLimit];
 	FlycutLogStartupStage("operator.binary-limit.complete");
 #endif
@@ -130,7 +134,7 @@
 {
 	[self pruneExpiredClippings];
 #ifdef FLYCUT_MAC
-	[self removeUnusedBlobs];
+	[self scheduleUnusedBlobSweepTracingStartup:NO];
 	[self enforceBinaryLimit];
 #endif
 }
@@ -146,17 +150,64 @@
 	return serverMirror;
 }
 
-// Data a clipping on its way into a list was just stored for is younger than the grace period.
--(void) removeUnusedBlobs
+-(NSSet *) referencedBlobAddresses
 {
 	NSMutableSet *used = [NSMutableSet set];
-	for ( FlycutStore *store in @[clippingStore ?: [NSNull null], favoritesStore ?: [NSNull null], stashedStore ?: [NSNull null]] )
-		if ( store != (id)[NSNull null] )
-			for ( FlycutClipping *clipping in [store allClippings] )
-				[used addObjectsFromArray:[clipping blobAddresses]];
-	NSUInteger removed = [blobStore removeBlobsExcept:used olderThan:600];
+	for ( FlycutClipping *clipping in [[self primaryStore] allClippings] )
+		[used addObjectsFromArray:[clipping blobAddresses]];
+	for ( FlycutClipping *clipping in [favoritesStore allClippings] )
+		[used addObjectsFromArray:[clipping blobAddresses]];
+	return [[used copy] autorelease];
+}
+
+-(void) commitOrphanCandidates:(NSArray<FlycutOrphanBlob *> *)candidates from:(NSUInteger)start
+					   removed:(NSUInteger)removed tracingStartup:(BOOL)traceStartup
+{
+	if ( terminating )
+		return;
+	NSUInteger count = MIN(32, [candidates count] - start);
+	if ( count ) {
+		NSArray *batch = [candidates subarrayWithRange:NSMakeRange(start, count)];
+		removed += [blobStore removeOrphanCandidates:batch keeping:[self referencedBlobAddresses]];
+	}
+	if ( start + count < [candidates count] ) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+			[self commitOrphanCandidates:candidates from:start + count removed:removed tracingStartup:traceStartup];
+		});
+		return;
+	}
+	orphanSweepInProgress = NO;
+	if ( traceStartup )
+		FlycutLogStartupStage("operator.orphan-sweep.complete");
 	if ( removed )
 		NSLog(@"Flycut: removed %lu pasteboard data file(s) no clipping uses", (unsigned long)removed);
+}
+
+-(void) scheduleUnusedBlobSweepTracingStartup:(BOOL)traceStartup
+{
+	if ( terminating || orphanSweepInProgress || !orphanSweepHasLoadedReferences || !blobStore )
+		return;
+	orphanSweepInProgress = YES;
+	if ( traceStartup )
+		FlycutLogStartupStage("operator.orphan-sweep.scheduled");
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if ( terminating )
+			return;
+		NSSet *used = [self referencedBlobAddresses];
+		FlycutBlobStore *store = blobStore;
+		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+			@autoreleasepool {
+				if ( traceStartup )
+					FlycutLogStartupStage("operator.orphan-scan.begin");
+				NSArray *candidates = [store orphanCandidatesOlderThan:600 excluding:used];
+				if ( traceStartup )
+					FlycutLogStartupStage("operator.orphan-scan.complete");
+				dispatch_async(dispatch_get_main_queue(), ^{
+					[self commitOrphanCandidates:candidates from:0 removed:0 tracingStartup:traceStartup];
+				});
+			}
+		});
+	});
 }
 
 -(NSSet *) addressesOverBinaryLimit:(NSArray **)evicted
@@ -252,13 +303,16 @@
 	}
 	restoringData = restoringData ?: [[NSMutableDictionary alloc] init];
 	[restoringData setObject:[NSMutableArray arrayWithObject:done] forKey:clipId];
-	[serverMirror restoreDataOfClipping:clipping inStore:blobStore completion:^(BOOL complete, NSString *error) {
+	FlycutBlobStore *store = blobStore;
+	[store beginBlobHandoff];
+	[serverMirror restoreDataOfClipping:clipping inStore:store completion:^(BOOL complete, NSString *error) {
 		if ( !complete )
 			NSLog(@"Flycut: cannot fetch a clipping's pasteboard data from the server (%@)", error ?: @"the server doesn't have it");
 		NSArray *blocks = [[[restoringData objectForKey:clipId] retain] autorelease];
 		[restoringData removeObjectForKey:clipId];
 		for ( void (^block)(void) in blocks )
 			block();
+		[store endBlobHandoff];
 	}];
 }
 
@@ -269,13 +323,16 @@
 		done(nil);
 		return;
 	}
-	[serverMirror importItemsOfArchiveEvent:event intoStore:blobStore completion:^(NSArray *items, NSString *error) {
+	FlycutBlobStore *store = blobStore;
+	[store beginBlobHandoff];
+	[serverMirror importItemsOfArchiveEvent:event intoStore:store completion:^(NSArray *items, NSString *error) {
 		if ( error )
 			NSLog(@"Flycut: pasting a clipping from the server's archive without some of its data (%@)", error);
 		[self addClipping:[clipping contents] ofType:[clipping type] items:items contentsDescribeItems:[clipping contentsDescribeItems] && [items count]
 				  fromApp:[clipping appLocalizedName] withAppBundleURL:[clipping appBundleURL] target:nil clippingAddedSelector:NULL];
 		FlycutStore *history = [self primaryStore];
 		done([history jcListCount] > 0 ? [history clippingAtPosition:0] : nil);
+		[store endBlobHandoff];
 	}];
 }
 #endif
@@ -363,14 +420,16 @@
 			[self importLegacyHistory];
 			FlycutLogStartupStage("operator.legacy-import.complete");
 			[self attachHistoryDB];
+			BOOL clippingsComplete, favoritesComplete;
 			FlycutLogStartupStage("operator.clippings-read.begin");
-			NSArray *clippings = [historyDB clippingsInList:FlycutHistoryListClippings withDisplayLength:displayLength];
+			NSArray *clippings = [historyDB clippingsInList:FlycutHistoryListClippings withDisplayLength:displayLength complete:&clippingsComplete];
 			FlycutLogStartupStage("operator.clippings-read.complete");
 			[clippingStore loadPersistedClippings:clippings];
 			FlycutLogStartupStage("operator.clippings-hydrate.complete");
-			NSArray *favorites = [historyDB clippingsInList:FlycutHistoryListFavorites withDisplayLength:displayLength];
+			NSArray *favorites = [historyDB clippingsInList:FlycutHistoryListFavorites withDisplayLength:displayLength complete:&favoritesComplete];
 			FlycutLogStartupStage("operator.favorites-read.complete");
 			[favoritesStore loadPersistedClippings:favorites];
+			orphanSweepHasLoadedReferences = clippingsComplete && favoritesComplete;
 			FlycutLogStartupStage("operator.favorites-hydrate.complete");
 			FlycutLogStartupStage("sync.configure.begin");
 			[self configureSyncTracingStartup:FlycutStartupDiagnosticsEnabled()];
@@ -1847,6 +1906,7 @@
 
 - (void)applicationWillTerminate {
 #ifdef FLYCUT_MAC
+	terminating = YES;
 	[self stopFolderSync];
 #endif
 	if ( [[NSUserDefaults standardUserDefaults] integerForKey:@"savePreference"] >= 1 ) {

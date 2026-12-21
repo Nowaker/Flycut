@@ -12,6 +12,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class FlycutOrphanBlob;
+
 @interface FlycutBlobStore : NSObject
 
 // Lowercase hex SHA-256 of the data.
@@ -31,9 +33,14 @@
 // Puts the blob at path too, as a hard link where the file system allows and a copy where it doesn't.
 -(BOOL) exportAddress:(NSString *)address toPath:(NSString *)path;
 
-// Deletes every blob not in keep that is older than minimumAge, so data written for a clipping that
-// is still on its way into a list survives. Returns how many were deleted.
--(NSUInteger) removeBlobsExcept:(NSSet *)keep olderThan:(NSTimeInterval)minimumAge;
+// Filesystem-only scan, safe on a worker. Unreadable entries are not candidates.
+-(NSArray<FlycutOrphanBlob *> *) orphanCandidatesOlderThan:(NSTimeInterval)minimumAge excluding:(NSSet *)keep;
+// Pass fresh references and commit on the thread that publishes them.
+-(NSUInteger) removeOrphanCandidates:(NSArray<FlycutOrphanBlob *> *)candidates keeping:(NSSet *)keep;
+// Bracket writes that hand addresses to a later main-thread callback, including reuses of old blobs.
+// Sweeps skip deletion while any such handoff is outstanding.
+-(void) beginBlobHandoff;
+-(void) endBlobHandoff;
 
 // Every stored blob's size in bytes, by address.
 -(NSDictionary *) sizesByAddress;
