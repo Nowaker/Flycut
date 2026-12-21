@@ -35,6 +35,9 @@ Download from the App Store [here](https://itunes.apple.com/us/app/flycut/id1273
 [Mac Help File](help.md) / [iOS Help File](help.iOS.md)
 
 ## Develop
+
+For macOS startup timing, run the built app's executable directly: `./Flycut.app/Contents/MacOS/Flycut --flycut-startup-diagnostics`. The opt-in writes `flycut-startup <stage> monotonic_ns=<timestamp>` lines to stderr. `main.entry` is the first timestamp inside the process's `main`; compare it with a launch-start timestamp from the same monotonic clock to account for pre-main time. `status-item.configured` means the app configured its status item, not that the menu is visible or actionable through Accessibility.
+
 **Contributors:**
 Check the list of contributors [here](https://github.com/TermiT/Flycut/graphs/contributors)
 

@@ -21,6 +21,7 @@
 #import "RelatedChoicesWindow.h"
 #import "FlycutPasteboard.h"
 #import "FlycutRichClipboard.h"
+#import "FlycutStartupDiagnostics.h"
 #import "TextRecognition/FlycutVisionRunner.h"
 #import "UKPrefsPanel/UKPrefsPanel.h"
 #import "SGHotKey.h"
@@ -234,6 +235,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
 - (void)awakeFromNib
 {
+	FlycutLogStartupStage("app-controller.awake.entry");
 	[self buildAppearancesPreferencePanel];
 	[self buildHistoryFeaturePreferences];
 	[self buildTextRecognitionPreferencePane];
@@ -250,6 +252,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 						 withDisplayLength:[[NSUserDefaults standardUserDefaults] integerForKey:@"displayLen"]
 						  withSaveSelector:@selector(savePreferencesOnDict:)
 								 forTarget:self];
+	FlycutLogStartupStage("operator.load.complete");
 
 	// We no longer get autosave from ShortcutRecorder, so let's set the recorder by hand.
 	// This follows the operator, which may have just imported the hotkey from an earlier Flycut.
@@ -299,6 +302,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
     [jcMenu insertItem:cancelRecognitionMenuItem atIndex:clearIndex >= 0 ? clearIndex : [jcMenu numberOfItems]];
     jcMenuBaseItemsCount = [[[[jcMenu itemArray] reverseObjectEnumerator] allObjects] count];
     [statusItem setEnabled:YES];
+    FlycutLogStartupStage("status-item.configured");
 
     // If our preferences indicate that we are saving, we may have loaded the dictionary from the
     // saved plist and should update the menu.
@@ -356,8 +360,10 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
     // Flycut has no window at launch, so it activates only to show an alert rather than taking focus from whatever the user is doing.
     // Check if the app has Accessibility permission
+    FlycutLogStartupStage("launch-alerts.before");
     [self showAccessibilityAlert];
     [self showOldOSXAlert];
+    FlycutLogStartupStage("launch-alerts.after");
 }
 
 -(void)savePreferencesOnDict:(NSMutableDictionary *)saveDict
@@ -1633,6 +1639,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
+	FlycutLogStartupStage("application.did-finish-launching");
 #if FLYCUT_CLOUDKIT_ENABLED
 	// Enable notification from CloudKit
 	[NSApp registerForRemoteNotificationTypes:NSRemoteNotificationTypeNone];// silent push notification!
@@ -1641,6 +1648,11 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	//Create our hot key
 	[self toggleMainHotKey:[NSNull null]];
 	[self toggleSecondHotKey];
+	if (FlycutStartupDiagnosticsEnabled()) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			FlycutLogStartupStage("application.first-main-dispatch");
+		});
+	}
 }
 
 // Remote Notifications (APN, aka Push Notifications) are only available on apps distributed via the App Store.

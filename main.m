@@ -10,8 +10,39 @@
 //
 
 #import <Cocoa/Cocoa.h>
+#import "FlycutStartupDiagnostics.h"
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static bool startupDiagnosticsEnabled;
+
+bool FlycutStartupDiagnosticsEnabled(void)
+{
+    return startupDiagnosticsEnabled;
+}
+
+static void logStartupStageAt(const char *stage, uint64_t monotonicNanoseconds)
+{
+    fprintf(stderr, "flycut-startup %s monotonic_ns=%llu\n", stage, (unsigned long long)monotonicNanoseconds);
+}
+
+void FlycutLogStartupStage(const char *stage)
+{
+    if (startupDiagnosticsEnabled) {
+        logStartupStageAt(stage, clock_gettime_nsec_np(CLOCK_MONOTONIC));
+    }
+}
 
 int main(int argc, char *argv[])
 {
+    uint64_t mainEntry = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--flycut-startup-diagnostics") == 0) {
+            startupDiagnosticsEnabled = true;
+            logStartupStageAt("main.entry", mainEntry);
+            break;
+        }
+    }
     return NSApplicationMain(argc,  (const char **) argv);
 }
