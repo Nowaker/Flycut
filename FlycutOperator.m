@@ -403,17 +403,24 @@
 	stashedStore = NULL;
 }
 
+#ifdef FLYCUT_MAC
+-(void) bindLocalHistoryAtPath:(NSString *)path
+{
+	blobStore = [[FlycutBlobStore alloc] initWithDirectory:[[path stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Blobs"]];
+	historyDB = [[FlycutHistoryDB alloc] initWithPath:path];
+	FlycutLogStartupStage("operator.blob-db.complete");
+	[[FlycutCredentialClassifier sharedClassifier] setHistoryDB:historyDB];
+	FlycutLogStartupStage("operator.classifier-bind.complete");
+}
+#endif
+
 -(void) initializeStoresAndLoadContents
 {
 	[self initializeStores];
 
 #ifdef FLYCUT_MAC
 	FlycutLogStartupStage("operator.blob-db.begin");
-	blobStore = [[FlycutBlobStore alloc] initWithDirectory:[[[FlycutHistoryDB defaultPath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Blobs"]];
-	historyDB = [[FlycutHistoryDB alloc] initWithPath:[FlycutHistoryDB defaultPath]];
-	FlycutLogStartupStage("operator.blob-db.complete");
-	[[FlycutCredentialClassifier sharedClassifier] setHistoryDB:historyDB];
-	FlycutLogStartupStage("operator.classifier-bind.complete");
+	[self bindLocalHistoryAtPath:[FlycutHistoryDB defaultPath]];
 	if ( historyDB ) {
 		if ( [[NSUserDefaults standardUserDefaults] integerForKey:@"savePreference"] >= 1 ) {
 			FlycutLogStartupStage("operator.legacy-import.begin");

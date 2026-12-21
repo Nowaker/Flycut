@@ -265,9 +265,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	[self buildHistoryFeaturePreferences];
 	[self buildTextRecognitionPreferencePane];
 	FlycutLogStartupStage("preferences.panes.complete");
-	recognitionQueue = [[NSMutableArray alloc] init];
-	recognitionResults = [[NSMutableDictionary alloc] init];
-	recognitionResultOrder = [[NSMutableArray alloc] init];
+	[self initializeRecognition];
 
 	// Initialize the FlycutOperator
 	FlycutLogStartupStage("operator.init.begin");
@@ -1540,8 +1538,6 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
         [pbCount release];
         pbCount = [[NSNumber numberWithInt:[jcPasteboard changeCount]] retain];
         // Flycut's own paste: never given rich formats again (setPBBlockCount marked it).
-        BOOL ownWrite = [pbCount isEqualTo:pbBlockCount];
-        NSInteger capturedCount = [pbCount integerValue];
         if ( [[jcPasteboard pasteboardItems] count] > 0 ) {
 			NSRunningApplication *currRunningApp = nil;
 			for (NSRunningApplication *currApp in [[NSWorkspace sharedWorkspace] runningApplications])
@@ -1552,14 +1548,22 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
 			// Microsoft's Remote Desktop Connection has an issue with large copy actions, which appears to be in the time it takes to transer them over the network.  The copy starts being registered with OS X prior to completion of the transfer, and if the active application changes during the transfer the copy will be lost.  Indicate this time period by toggling the menu icon at the beginning of all RDC trasfers and back at the end.  Apple's Screen Sharing does not demonstrate this problem.
 			if (largeCopyRisk)
 				[self toggleMenuIconDisabled];
+			[self capturePasteboardNamed:(NSString *)kPasteboardClipboard fromApplication:currRunningApp indicatingTransfer:largeCopyRisk];
+		}
+	}
+}
 
+-(void)capturePasteboardNamed:(NSString *)name fromApplication:(NSRunningApplication *)currRunningApp indicatingTransfer:(BOOL)largeCopyRisk
+{
+	BOOL ownWrite = [pbCount isEqualTo:pbBlockCount];
+	NSInteger capturedCount = [pbCount integerValue];
 			// In case we need to do a status visual, this will be dispatched out so our thread isn't blocked.
 			dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
 			dispatch_async(queue, ^{
 
 				// This operation blocks until the transfer is complete, though it was was here before the RDC issue was discovered.  Convenient.
 				unsigned long long sizeLimit = (unsigned long long)MAX(1, [[NSUserDefaults standardUserDefaults] integerForKey:@"clippingSizeLimitMB"]) << 20;
-				FlycutPasteboardCapture *capture = [FlycutPasteboardCapture captureFromPasteboardNamed:(NSString *)kPasteboardClipboard sizeLimit:sizeLimit];
+				FlycutPasteboardCapture *capture = [FlycutPasteboardCapture captureFromPasteboardNamed:name sizeLimit:sizeLimit];
 
 				// Toggle back if dealing with the RDC issue.
 				if (largeCopyRisk) {
@@ -1612,8 +1616,6 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
                    });
                }
             });
-        } 
-    }
 }
 
 - (void)processBezelKeyDown:(NSEvent *)theEvent {
@@ -2226,6 +2228,13 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 		return [[NSFileManager defaultManager] isExecutableFileAtPath:path] ? path : nil;
 	}
 	return nil;
+}
+
+-(void) initializeRecognition
+{
+	recognitionQueue = [[NSMutableArray alloc] init];
+	recognitionResults = [[NSMutableDictionary alloc] init];
+	recognitionResultOrder = [[NSMutableArray alloc] init];
 }
 
 -(BOOL) recognizesImageText
@@ -2987,3 +2996,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 }
 
 @end
+
+#if defined(DEBUG) && defined(FLYCUT_OCR_HISTORY_QA) && (FLYCUT_OCR_HISTORY_QA + 0)
+#import "Tests/TextRecognition/ocr-history-qa.inc"
+#endif

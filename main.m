@@ -36,6 +36,10 @@ void FlycutLogStartupStage(const char *stage)
 
 int main(int argc, char *argv[])
 {
+#if defined(DEBUG) && defined(FLYCUT_OCR_HISTORY_QA) && (FLYCUT_OCR_HISTORY_QA + 0)
+    extern int FlycutRunOCRHistoryQA(int argc, char *argv[]);
+    return FlycutRunOCRHistoryQA(argc, argv);
+#else
     uint64_t mainEntry = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--flycut-startup-diagnostics") == 0) {
@@ -45,4 +49,5 @@ int main(int argc, char *argv[])
         }
     }
     return NSApplicationMain(argc,  (const char **) argv);
+#endif
 }
