@@ -56,6 +56,7 @@ typedef void (^FlycutOwnLogCompletion)(NSData *log, NSNumber *fileNumber, BOOL (
 // Reads what other machines wrote, shares this machine's history if the folder doesn't have it yet,
 // and keeps checking the folder. Returns NO, with lastError set, if the folder can't be used.
 -(BOOL) start;
+-(BOOL) startTracingFirstPoll:(BOOL)traceFirstPoll;
 -(void) stop;
 
 // Reads new events from other machines now instead of at the next check.

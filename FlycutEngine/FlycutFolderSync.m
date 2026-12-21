@@ -7,6 +7,9 @@
 //
 
 #import "FlycutFolderSync.h"
+#ifdef FLYCUT_MAC
+#import "../FlycutStartupDiagnostics.h"
+#endif
 #import "FlycutCredentialClassifier.h"
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -308,6 +311,11 @@ static NSString *PurgeKey(int list, NSString *clipId)
 
 -(BOOL) start
 {
+	return [self startTracingFirstPoll:NO];
+}
+
+-(BOOL) startTracingFirstPoll:(BOOL)traceFirstPoll
+{
 	if ( started )
 		return YES;
 	BOOL isDirectory = NO;
@@ -325,7 +333,15 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	[self loadLocalWriteLatch];
 	started = YES;
 	startupMaintenance = YES;
+#ifdef FLYCUT_MAC
+	if ( traceFirstPoll )
+		FlycutLogStartupStage("sync.first-poll.begin");
+#endif
 	[self pollTimerFired:nil];
+#ifdef FLYCUT_MAC
+	if ( traceFirstPoll )
+		FlycutLogStartupStage("sync.first-poll.complete");
+#endif
 
 	[pollTimer invalidate];
 	[pollTimer release];

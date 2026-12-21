@@ -24,6 +24,7 @@
 #import "FlycutBlobStore.h"
 #import "FlycutCredentialClassifier.h"
 #import "FlycutSyncCrypto.h"
+#import "FlycutStartupDiagnostics.h"
 #endif
 
 @implementation FlycutOperator {
@@ -107,10 +108,16 @@
 
 	[self registerOrDeregisterICloudSync];
 
+#ifdef FLYCUT_MAC
+	FlycutLogStartupStage("operator.expiry.begin");
+#endif
 	[self pruneExpiredClippings];
 #ifdef FLYCUT_MAC
+	FlycutLogStartupStage("operator.expiry.complete");
 	[self removeUnusedBlobs];
+	FlycutLogStartupStage("operator.orphan-sweep.complete");
 	[self enforceBinaryLimit];
+	FlycutLogStartupStage("operator.binary-limit.complete");
 #endif
 	expiryTimer = [[NSTimer scheduledTimerWithTimeInterval:3600
 													 target:self
@@ -344,16 +351,30 @@
 	[self initializeStores];
 
 #ifdef FLYCUT_MAC
+	FlycutLogStartupStage("operator.blob-db.begin");
 	blobStore = [[FlycutBlobStore alloc] initWithDirectory:[[[FlycutHistoryDB defaultPath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Blobs"]];
 	historyDB = [[FlycutHistoryDB alloc] initWithPath:[FlycutHistoryDB defaultPath]];
+	FlycutLogStartupStage("operator.blob-db.complete");
 	[[FlycutCredentialClassifier sharedClassifier] setHistoryDB:historyDB];
+	FlycutLogStartupStage("operator.classifier-bind.complete");
 	if ( historyDB ) {
 		if ( [[NSUserDefaults standardUserDefaults] integerForKey:@"savePreference"] >= 1 ) {
+			FlycutLogStartupStage("operator.legacy-import.begin");
 			[self importLegacyHistory];
+			FlycutLogStartupStage("operator.legacy-import.complete");
 			[self attachHistoryDB];
-			[clippingStore loadPersistedClippings:[historyDB clippingsInList:FlycutHistoryListClippings withDisplayLength:displayLength]];
-			[favoritesStore loadPersistedClippings:[historyDB clippingsInList:FlycutHistoryListFavorites withDisplayLength:displayLength]];
-			[self syncPreferenceDidChange];
+			FlycutLogStartupStage("operator.clippings-read.begin");
+			NSArray *clippings = [historyDB clippingsInList:FlycutHistoryListClippings withDisplayLength:displayLength];
+			FlycutLogStartupStage("operator.clippings-read.complete");
+			[clippingStore loadPersistedClippings:clippings];
+			FlycutLogStartupStage("operator.clippings-hydrate.complete");
+			NSArray *favorites = [historyDB clippingsInList:FlycutHistoryListFavorites withDisplayLength:displayLength];
+			FlycutLogStartupStage("operator.favorites-read.complete");
+			[favoritesStore loadPersistedClippings:favorites];
+			FlycutLogStartupStage("operator.favorites-hydrate.complete");
+			FlycutLogStartupStage("sync.configure.begin");
+			[self configureSyncTracingStartup:FlycutStartupDiagnosticsEnabled()];
+			FlycutLogStartupStage("sync.configure.complete");
 		}
 		return;
 	}
@@ -404,6 +425,11 @@
 
 -(void) syncPreferenceDidChange
 {
+	[self configureSyncTracingStartup:NO];
+}
+
+-(void) configureSyncTracingStartup:(BOOL)traceStartup
+{
 	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
 	BOOL persisting = historyDB && [defaults integerForKey:@"savePreference"] >= 1;
 	NSString *folder = nil;
@@ -414,7 +440,11 @@
 
 	if ( persisting && [defaults boolForKey:@"syncServerEnabled"] ) {
 		server = [NSURL URLWithString:[[defaults stringForKey:@"syncServerURL"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @""];
+		if ( traceStartup )
+			FlycutLogStartupStage("sync.token-lookup.begin");
 		token = [FlycutServerMirror tokenForServerURL:server revision:&sealingRevision];
+		if ( traceStartup )
+			FlycutLogStartupStage("sync.token-lookup.complete");
 		NSString *scheme = [[server scheme] lowercaseString];
 		if ( !([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"]) || [[server host] length] == 0 )
 			problem = @"enter the server's address, starting with https:// (or http:// on your tailnet)";
@@ -442,6 +472,8 @@
 	if ( !folder )
 		return;
 
+	if ( traceStartup )
+		FlycutLogStartupStage("sync.folder-construction.begin");
 	if ( server )
 		[[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
 	FlycutFolderSync *sync = [[FlycutFolderSync alloc] initWithFolder:folder historyDB:historyDB clippingStore:clippingStore favoritesStore:favoritesStore];
@@ -455,11 +487,16 @@
 	}];
 	if ( attached )
 		[self attachHistoryDB];
+	if ( traceStartup )
+		FlycutLogStartupStage("sync.folder-construction.complete");
 
+	__block BOOL traceFirstPoll = traceStartup;
 	void (^startSync)(void) = ^{
 		if ( folderSync != sync )
 			return;
-		if ( ![folderSync start] ) {
+		BOOL tracePoll = traceFirstPoll;
+		traceFirstPoll = NO;
+		if ( ![folderSync startTracingFirstPoll:tracePoll] ) {
 			[folderSyncError release];
 			folderSyncError = [[folderSync lastError] copy];
 			[self stopFolderSync];
@@ -472,6 +509,8 @@
 		dispatch_async(dispatch_get_main_queue(), startSync);
 		return;
 	}
+	if ( traceStartup )
+		FlycutLogStartupStage("sync.mirror-construction.begin");
 	serverMirror = [[FlycutServerMirror alloc] initWithServerURL:server token:token localFolder:folder machineId:[folderSync machineId]];
 	// Every client with the token can read credentials; someone reading the server's files can't.
 	FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:token] autorelease];
@@ -486,6 +525,8 @@
 			startSync();
 		[sync prepareOwnLogForUpload:acknowledge];
 	}];
+	if ( traceStartup )
+		FlycutLogStartupStage("sync.mirror-construction.complete");
 	dispatch_async(dispatch_get_main_queue(), ^{
 		if ( folderSync != sync || serverMirror != mirror )
 			return;

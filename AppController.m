@@ -67,7 +67,9 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 }
 @end
 
-@implementation AppController
+@implementation AppController {
+	BOOL traceFirstMenuOpen;
+}
 
 /// Determines, through a hack of sorts, if the app is running sandboxed. The SANDBOXING define has no direct connection to being sandboxed, but this method identifies the state by looking for a directory which will have at least eight path components if sandboxed and is quite unlikely to have that many if not sandboxed. Of course, if this doesn't work for your unique case, just do a custom build with this method returning NO.
 + (BOOL)isAppSandboxed {
@@ -239,15 +241,18 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	[self buildAppearancesPreferencePanel];
 	[self buildHistoryFeaturePreferences];
 	[self buildTextRecognitionPreferencePane];
+	FlycutLogStartupStage("preferences.panes.complete");
 	recognitionQueue = [[NSMutableArray alloc] init];
 	recognitionResults = [[NSMutableDictionary alloc] init];
 	recognitionResultOrder = [[NSMutableArray alloc] init];
 
 	// Initialize the FlycutOperator
+	FlycutLogStartupStage("operator.init.begin");
 	flycutOperator = [[FlycutOperator alloc] init];
 	flycutOperator.delegate = self;
 	[flycutOperator setClippingsStoreDelegate:self];
 	[flycutOperator setFavoritesStoreDelegate:self];
+	FlycutLogStartupStage("operator.delegates.complete");
 	[flycutOperator awakeFromNibDisplaying:[[NSUserDefaults standardUserDefaults] integerForKey:@"displayNum"]
 						 withDisplayLength:[[NSUserDefaults standardUserDefaults] integerForKey:@"displayLen"]
 						  withSaveSelector:@selector(savePreferencesOnDict:)
@@ -301,6 +306,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
     NSInteger clearIndex = [jcMenu indexOfItemWithTarget:self andAction:@selector(clearClippingList:)];
     [jcMenu insertItem:cancelRecognitionMenuItem atIndex:clearIndex >= 0 ? clearIndex : [jcMenu numberOfItems]];
     jcMenuBaseItemsCount = [[[[jcMenu itemArray] reverseObjectEnumerator] allObjects] count];
+    traceFirstMenuOpen = FlycutStartupDiagnosticsEnabled();
     [statusItem setEnabled:YES];
     FlycutLogStartupStage("status-item.configured");
 
@@ -410,6 +416,8 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
     }
     else
     {
+        if ( traceFirstMenuOpen && !reopeningMenuAfterActivation )
+            FlycutLogStartupStage("menu.first-open.entry");
         // We need to do a little trick to get the search box functional: the menu is closed, Flycut activated, and the
         // menu reopened. Whether Flycut is active is asked of Flycut itself, never matched by its name: the name test
         // "Flycut" stopped matching once the app was renamed "FlyCut (Dev Nowaker)", so every reopened menu was taken
@@ -420,6 +428,8 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
             NSRunningApplication *currApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
             [currentRunningApplication release];
             currentRunningApplication = [currApp isEqual:[NSRunningApplication currentApplication]] ? nil : [currApp retain]; // Remember what app we came from.
+            if ( traceFirstMenuOpen )
+                FlycutLogStartupStage("menu.first-open.activate");
             [menu cancelTracking]; // Prevent the menu from displaying, since activateIgnoringOtherApps would close it anyway.
             [NSApp activateIgnoringOtherApps: YES]; // Required to make the search field firstResponder any good.
             reopeningMenuAfterActivation = YES;
@@ -427,6 +437,10 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
         }
         else
         {
+            if ( traceFirstMenuOpen ) {
+                traceFirstMenuOpen = NO;
+                FlycutLogStartupStage("menu.first-open.tracking");
+            }
             // Flycut is now active, so set the first responder once the menu opens.
             [self performSelector:@selector(activateSearchBox) withObject:nil afterDelay:0.2 inModes:[NSArray arrayWithObject:NSRunLoopCommonModes]];
         }
@@ -477,6 +491,8 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
 - (void)showMenuAfterActivation
 {
+    if ( traceFirstMenuOpen )
+        FlycutLogStartupStage("menu.first-open.reopen");
     // Tracks the menu until it closes, so the reopened menu's menuWillOpen: still sees the flag.
     [statusItem popUpStatusItemMenu:jcMenu];
     reopeningMenuAfterActivation = NO;
@@ -1987,6 +2003,12 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 - (void)updateMenuContaining:(NSString*)search {
 	// Use GDC to prevent concurrent modification of the menu, since that would be messy.
 	dispatch_async(dispatch_get_main_queue(), ^{
+		static BOOL didTraceFirstRebuild;
+		BOOL traceRebuild = !didTraceFirstRebuild && FlycutStartupDiagnosticsEnabled();
+		if ( traceRebuild ) {
+			didTraceFirstRebuild = YES;
+			FlycutLogStartupStage("menu.first-rebuild.begin");
+		}
 		[jcMenu setMenuChangedMessagesEnabled:NO];
 
 		NSArray *returnedDisplayStrings = [flycutOperator previousDisplayStrings:[[NSUserDefaults standardUserDefaults] integerForKey:@"displayNum"] containing:search];
@@ -2021,6 +2043,8 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
             // Way back in 0.2, failure to release the new item here was causing a quite atrocious memory leak.
             [item release];
         }
+		if ( traceRebuild )
+			FlycutLogStartupStage("menu.first-rebuild.complete");
     });
 }
 
