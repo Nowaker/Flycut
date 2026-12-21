@@ -18,6 +18,74 @@ static const NSUInteger kTailLength = 32;
 static const int64_t kMissingBlobWaitMilliseconds = 10 * 60 * 1000;
 static const NSTimeInterval kUnreferencedBlobAge = 600;
 
+#ifdef FLYCUT_ENGINE_TESTS
+extern ssize_t FlycutEngineTestAppend(int fd, const void *bytes, size_t count);
+#endif
+
+static dispatch_queue_t OwnLogQueue(void)
+{
+	static dispatch_queue_t queue;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		queue = dispatch_queue_create("net.nowaker.flycut.own-log", DISPATCH_QUEUE_SERIAL);
+	});
+	return queue;
+}
+
+static NSArray *IdentityOfStat(struct stat st)
+{
+	if ( !S_ISREG(st.st_mode) )
+		return nil;
+	return @[@(st.st_ino), @(st.st_dev), @(st.st_size), @(st.st_mtimespec.tv_sec), @(st.st_mtimespec.tv_nsec),
+			 @(st.st_ctimespec.tv_sec), @(st.st_ctimespec.tv_nsec)];
+}
+
+static NSArray *LogIdentity(NSString *path)
+{
+	struct stat st;
+	return lstat([path fileSystemRepresentation], &st) == 0 ? IdentityOfStat(st) : nil;
+}
+
+static NSData *ReadOwnLog(NSString *path, NSArray *identity)
+{
+	int fd = open([path fileSystemRepresentation], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+	if ( fd < 0 )
+		return nil;
+	struct stat st;
+	NSData *contents = nil;
+	if ( fstat(fd, &st) == 0 && st.st_size <= UINT32_MAX && [IdentityOfStat(st) isEqual:identity] ) {
+		NSUInteger size = (NSUInteger)st.st_size, offset = 0;
+		NSMutableData *data = [NSMutableData dataWithLength:size];
+		char *bytes = [data mutableBytes];
+		while ( offset < size ) {
+			ssize_t count = read(fd, bytes + offset, MIN(size - offset, (NSUInteger)SSIZE_MAX));
+			if ( count < 0 && errno == EINTR )
+				continue;
+			if ( count <= 0 )
+				break;
+			offset += count;
+		}
+		if ( offset == size && fstat(fd, &st) == 0 && [IdentityOfStat(st) isEqual:identity] )
+			contents = data;
+	}
+	close(fd);
+	return contents;
+}
+
+static NSString *StagePrivateFile(NSData *bytes, NSString *folder)
+{
+	NSString *path = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.rewriting", [[NSUUID UUID] UUIDString]]];
+	const char *file = [path fileSystemRepresentation];
+	int fd = open(file, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if ( fd < 0 )
+		return nil;
+	BOOL written = write(fd, [bytes bytes], [bytes length]) == (ssize_t)[bytes length] && fsync(fd) == 0;
+	if ( close(fd) == 0 && written )
+		return path;
+	unlink(file);
+	return nil;
+}
+
 typedef NS_ENUM(int, FlycutEventOutcome) {
 	FlycutEventIgnored = 0,
 	FlycutEventApplied,
@@ -58,9 +126,18 @@ static NSString *HexString(NSData *data)
 	NSMutableDictionary *purges;	// "<list>/<clip id>" -> the newest purge's at
 	BOOL ownLogNeedsRewrite;
 	NSMutableArray *purgedTexts;	// of clippings purged by other machines in this poll
+	BOOL started, stopped, ready, needsInitialExport, maintainingOwnLog, startupMaintenance, pollComplete, localWriteFailed;
+	NSUInteger lifetime, logRevision, incompletePollRevision;
+	NSMutableArray *uploadWaiters;
+	NSArray *validatedIdentity;
+	NSDictionary *validatedPolicy;
+	NSString *validatedSignature;
+	NSMutableData *appendedSinceValidation;
+	NSMutableDictionary *stagedBlobs;
 }
 
 @synthesize folder, machineId, lastError, pollInterval, compactionThreshold, didApplyRemoteChanges, didPurgeClippings, crypto, classifier, blobStore;
+@synthesize sealingRevision, ready, needsInitialExport;
 
 static NSString *PurgeKey(int list, NSString *clipId)
 {
@@ -124,6 +201,12 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	classifier = [[FlycutCredentialClassifier sharedClassifier] retain];
 	purges = [[historyDB purges] mutableCopy] ?: [[NSMutableDictionary alloc] init];
 	purgedTexts = [[NSMutableArray alloc] init];
+	uploadWaiters = [[NSMutableArray alloc] init];
+	appendedSinceValidation = [[NSMutableData alloc] init];
+	needsInitialExport = ![[NSFileManager defaultManager] fileExistsAtPath:[self ownLogPath]]
+		|| [[historyDB metaValueForKey:[self initialExportKey]] isEqual:@"pending"];
+	if ( needsInitialExport )
+		[historyDB setMetaValue:@"pending" forKey:[self initialExportKey]];
 	return self;
 }
 
@@ -152,6 +235,16 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	return [folder stringByAppendingPathComponent:[machineId stringByAppendingPathExtension:kLogExtension]];
 }
 
+-(NSString *) initialExportKey
+{
+	return [@"sync-initial-export:" stringByAppendingString:[self ownLogPath]];
+}
+
+-(NSString *) localWriteKey
+{
+	return [@"sync-own-log-write:" stringByAppendingString:[self ownLogPath]];
+}
+
 -(FlycutStore *) storeForList:(FlycutHistoryList)list
 {
 	return list == FlycutHistoryListFavorites ? favoritesStore : clippingStore;
@@ -169,6 +262,8 @@ static NSString *PurgeKey(int list, NSString *clipId)
 
 -(BOOL) start
 {
+	if ( started )
+		return YES;
 	BOOL isDirectory = NO;
 	if ( ![[NSFileManager defaultManager] fileExistsAtPath:folder isDirectory:&isDirectory] || !isDirectory ) {
 		[self setLastError:[NSString stringWithFormat:@"sync folder %@ does not exist", folder]];
@@ -179,16 +274,14 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		return NO;
 	}
 	[self setLastError:nil];
-
-	// Other machines' deletions are read before this machine's history is shared, so they aren't undone.
-	[self poll];
-	if ( ![[NSFileManager defaultManager] fileExistsAtPath:[self ownLogPath]] )
-		[self exportHistory];
-	else {
-		[self rewriteOwnLog];
-		[self compactOwnLogIfNeeded];
-		[self removeUnreferencedOwnBlobs];
-	}
+	stopped = NO;
+	NSString *writeState = nil;
+	localWriteFailed |= ![historyDB readMetaValue:&writeState forKey:[self localWriteKey]] || [writeState isEqual:@"pending"];
+	if ( localWriteFailed )
+		[self setLastError:@"sync history has an unfinished local write; uploads are paused"];
+	started = YES;
+	startupMaintenance = YES;
+	[self pollTimerFired:nil];
 
 	[pollTimer invalidate];
 	[pollTimer release];
@@ -199,6 +292,11 @@ static NSString *PurgeKey(int list, NSString *clipId)
 
 -(void) stop
 {
+	lifetime++;
+	stopped = YES;
+	started = ready = NO;
+	maintainingOwnLog = NO;
+	[self finishOwnLogWaiters:nil identity:nil];
 	[pollTimer invalidate];
 	[pollTimer release];
 	pollTimer = nil;
@@ -207,6 +305,19 @@ static NSString *PurgeKey(int list, NSString *clipId)
 -(void) pollTimerFired:(NSTimer *)timer
 {
 	[self poll];
+	if ( localWriteFailed || stopped )
+		return;
+	if ( needsInitialExport && pollComplete && [historyDB setMetaValue:@"pending" forKey:[self initialExportKey]] && [self exportHistory] ) {
+		if ( [historyDB setMetaValue:@"complete" forKey:[self initialExportKey]] )
+			needsInitialExport = NO;
+		else
+			[self failLocalWrite];
+	}
+	if ( !pollComplete ) {
+		[self setLastError:@"waiting for other machines' sync history"];
+		return;
+	}
+	[self maintainOwnLog];
 }
 
 -(NSUInteger) otherMachineCount
@@ -224,6 +335,8 @@ static NSString *PurgeKey(int list, NSString *clipId)
 
 -(NSData *) lineForEvent:(NSDictionary *)event
 {
+	if ( !event || ![NSJSONSerialization isValidJSONObject:event] )
+		return nil;
 	NSError *error = nil;
 	NSMutableData *line = [[[NSJSONSerialization dataWithJSONObject:event options:0 error:&error] mutableCopy] autorelease];
 	if ( !line ) {
@@ -234,20 +347,59 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	return line;
 }
 
-// One write per batch of lines, appended, so a reader never sees half of a line that is still being written.
--(void) appendToOwnLog:(NSData *)lines
+-(void) failLocalWrite
 {
-	if ( [lines length] == 0 )
-		return;
-	int fd = open([[self ownLogPath] fileSystemRepresentation], O_WRONLY | O_APPEND | O_CREAT, 0600);
-	if ( fd < 0 ) {
-		[self setLastError:[NSString stringWithFormat:@"cannot write %@: %s", [self ownLogPath], strerror(errno)]];
-		return;
+	localWriteFailed = YES;
+	ready = NO;
+	[historyDB setMetaValue:@"pending" forKey:[self localWriteKey]];
+	[self setLastError:@"sync history has an unfinished local write; uploads are paused"];
+	[self finishOwnLogWaiters:nil identity:nil];
+}
+
+// An interrupted or short write can end on a newline. Keep the intent until every byte reaches disk.
+-(BOOL) appendToOwnLog:(NSData *)lines
+{
+	if ( stopped || localWriteFailed )
+		return NO;
+	if ( !lines ) {
+		[self failLocalWrite];
+		return NO;
 	}
+	if ( [lines length] == 0 )
+		return YES;
+	logRevision++;
+	if ( ![historyDB setMetaValue:@"pending" forKey:[self localWriteKey]] ) {
+		[self failLocalWrite];
+		return NO;
+	}
+	NSString *path = [self ownLogPath];
+	int fd = open([path fileSystemRepresentation], O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600);
+	if ( fd < 0 ) {
+		[self failLocalWrite];
+		return NO;
+	}
+	struct stat st;
+	char last;
+	if ( fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)
+		|| (st.st_size > 0 && (pread(fd, &last, 1, st.st_size - 1) != 1 || last != '\n')) ) {
+		close(fd);
+		[self failLocalWrite];
+		return NO;
+	}
+#ifdef FLYCUT_ENGINE_TESTS
+	ssize_t written = FlycutEngineTestAppend(fd, [lines bytes], [lines length]);
+#else
 	ssize_t written = write(fd, [lines bytes], [lines length]);
-	close(fd);
-	if ( written != (ssize_t)[lines length] )
-		[self setLastError:[NSString stringWithFormat:@"short write to %@", [self ownLogPath]]];
+#endif
+	BOOL complete = written == (ssize_t)[lines length] && fsync(fd) == 0;
+	complete = close(fd) == 0 && complete;
+	if ( !complete || ![historyDB setMetaValue:@"complete" forKey:[self localWriteKey]] ) {
+		[self failLocalWrite];
+		return NO;
+	}
+	if ( validatedIdentity )
+		[appendedSinceValidation appendData:lines];
+	return YES;
 }
 
 -(NSDictionary *) putEventForClipping:(FlycutClipping *)clipping inList:(FlycutHistoryList)list at:(int64_t)at
@@ -264,7 +416,10 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	NSArray *items = [self eventItemsForClipping:clipping sealed:[self eventNeedsSealing:event]];
 	if ( [items count] )
 		[event setObject:items forKey:@"items"];
-	[self sealContentsOfEvent:event];
+	if ( [self eventNeedsSealing:event] && ![self sealContentsOfEvent:event] ) {
+		[self setLastError:@"cannot seal a credential for sync"];
+		return nil;
+	}
 	if ( [clipping type] )
 		[event setObject:[clipping type] forKey:@"type"];
 	if ( [clipping appLocalizedName] )
@@ -335,7 +490,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 				continue;
 			}
 			NSData *data = [ownBlobs dataAtAddress:[representation objectForKey:@"b"]];
-			NSString *sealedAddress = data ? [ownBlobs storeData:[crypto sealData:data]] : nil;
+			NSString *sealedAddress = data ? [self storeRewrittenBlob:[crypto sealData:data] in:ownBlobs] : nil;
 			if ( !sealedAddress )
 				continue;
 			NSMutableDictionary *sealedRepresentation = [[representation mutableCopy] autorelease];
@@ -351,27 +506,47 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	return YES;
 }
 
--(NSData *) recordLocalPutOfClipping:(FlycutClipping *)clipping inList:(FlycutHistoryList)list
+-(NSDictionary *) localPutOfClipping:(FlycutClipping *)clipping inList:(FlycutHistoryList)list
 {
 	FlycutSyncState state = [historyDB syncStateForClipId:[clipping clipId] inList:list];
 	int64_t at = [self nextLocalAtAfter:MAX(state.at, [self clearMarkerForList:list].at)];
-	FlycutSyncState newState = { at, machineId, NO };
-	[historyDB setSyncState:newState forClipId:[clipping clipId] inList:list];
-	return [self lineForEvent:[self putEventForClipping:clipping inList:list at:at]];
+	return [self putEventForClipping:clipping inList:list at:at];
 }
 
--(void) exportHistory
+-(void) recordExportedPut:(NSDictionary *)event
+{
+	[historyDB setSyncState:(FlycutSyncState){ [[event objectForKey:@"at"] longLongValue], machineId, NO }
+				 forClipId:[event objectForKey:@"id"] inList:[[event objectForKey:@"list"] intValue]];
+}
+
+-(BOOL) exportHistory
 {
 	NSMutableData *lines = [NSMutableData data];
-	[historyDB beginTransaction];
+	NSMutableArray *events = [NSMutableArray array];
 	for ( FlycutStore *store in @[clippingStore, favoritesStore] )
-		for ( FlycutClipping *clipping in [[store allClippings] reverseObjectEnumerator] )
-			[lines appendData:[self recordLocalPutOfClipping:clipping inList:[store persistenceListId]] ?: [NSData data]];
-	[historyDB commitTransaction];
-	[self appendToOwnLog:lines];
+		for ( FlycutClipping *clipping in [[store allClippings] reverseObjectEnumerator] ) {
+			NSDictionary *event = [self localPutOfClipping:clipping inList:[store persistenceListId]];
+			NSData *line = [self lineForEvent:event];
+			if ( !line ) {
+				[self setLastError:@"cannot encode initial sync history; export will retry"];
+				return NO;
+			}
+			[events addObject:event];
+			[lines appendData:line];
+		}
+	if ( ![self appendToOwnLog:lines] )
+		return NO;
 	// An empty history still creates the file, so the folder shows this machine takes part.
 	if ( [lines length] == 0 )
-		[[NSData data] writeToFile:[self ownLogPath] atomically:NO];
+	{
+		int fd = open([[self ownLogPath] fileSystemRepresentation], O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600);
+		return fd >= 0 && close(fd) == 0;
+	}
+	[historyDB beginTransaction];
+	for ( NSDictionary *event in events )
+		[self recordExportedPut:event];
+	[historyDB commitTransaction];
+	return YES;
 }
 
 #pragma mark FlycutStorePersistence
@@ -379,14 +554,17 @@ static NSString *PurgeKey(int list, NSString *clipId)
 - (void)store:(FlycutStore *)store didSaveClipping:(FlycutClipping *)clipping
 {
 	[historyDB store:store didSaveClipping:clipping];
-	if ( !applyingRemoteChanges )
-		[self appendToOwnLog:[self recordLocalPutOfClipping:clipping inList:[store persistenceListId]]];
+	if ( !stopped && !localWriteFailed && !applyingRemoteChanges && !needsInitialExport ) {
+		NSDictionary *event = [self localPutOfClipping:clipping inList:[store persistenceListId]];
+		if ( [self appendToOwnLog:[self lineForEvent:event]] )
+			[self recordExportedPut:event];
+	}
 }
 
 - (void)store:(FlycutStore *)store didRemoveClippings:(NSArray *)clippings
 {
 	[historyDB store:store didRemoveClippings:clippings];
-	if ( applyingRemoteChanges )
+	if ( stopped || localWriteFailed || applyingRemoteChanges )
 		return;
 
 	FlycutHistoryList list = [store persistenceListId];
@@ -396,7 +574,11 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		int64_t at = [self nextLocalAtAfter:state.at];
 		FlycutSyncState newState = { at, machineId, YES };
 		[historyDB setSyncState:newState forClipId:[clipping clipId] inList:list];
-		[lines appendData:[self lineForEvent:@{@"v": @1, @"op": @"del", @"list": @(list), @"id": [clipping clipId], @"at": @(at), @"m": machineId}] ?: [NSData data]];
+		NSData *line = [self lineForEvent:@{@"v": @1, @"op": @"del", @"list": @(list), @"id": [clipping clipId], @"at": @(at), @"m": machineId}];
+		if ( !line )
+			lines = nil;
+		else
+			[lines appendData:line];
 	}
 	[self appendToOwnLog:lines];
 }
@@ -409,18 +591,22 @@ static NSString *PurgeKey(int list, NSString *clipId)
 - (void)store:(FlycutStore *)store didPurgeClippings:(NSArray *)clippings
 {
 	[historyDB store:store didPurgeClippings:clippings];
-	if ( applyingRemoteChanges )
+	if ( stopped || applyingRemoteChanges )
 		return;
 	FlycutHistoryList list = [store persistenceListId];
 	NSMutableData *lines = [NSMutableData data];
 	NSMutableArray *texts = [NSMutableArray array];
 	for ( FlycutClipping *clipping in clippings ) {
-		[lines appendData:[self purgeLineForClipId:[clipping clipId] inList:list] ?: [NSData data]];
+		NSData *line = [self purgeLineForClipId:[clipping clipId] inList:list];
+		if ( !line )
+			lines = nil;
+		else
+			[lines appendData:line];
 		if ( ![clipping contentsDescribeItems] && [clipping contents] )
 			[texts addObject:[clipping contents]];
 	}
 	[self appendToOwnLog:lines];
-	[self rewriteOwnLog];
+	[self maintainOwnLog];
 	if ( [texts count] && didPurgeClippings )
 		didPurgeClippings(texts);
 }
@@ -448,6 +634,8 @@ static NSString *PurgeKey(int list, NSString *clipId)
 
 -(void) purgeEntries:(NSArray *)entries
 {
+	if ( stopped )
+		return;
 	NSMutableSet *ids[2] = { [NSMutableSet set], [NSMutableSet set] };
 	NSMutableData *lines = [NSMutableData data];
 	[historyDB beginTransaction];
@@ -458,8 +646,13 @@ static NSString *PurgeKey(int list, NSString *clipId)
 			continue;
 		if ( [[self storeForList:list] indexOfClippingWithId:clipId] >= 0 )
 			[ids[list] addObject:clipId];
-		else
-			[lines appendData:[self purgeLineForClipId:clipId inList:list] ?: [NSData data]];
+		else {
+			NSData *line = [self purgeLineForClipId:clipId inList:list];
+			if ( !line )
+				lines = nil;
+			else
+				[lines appendData:line];
+		}
 	}
 	[historyDB commitTransaction];
 	[self appendToOwnLog:lines];
@@ -467,28 +660,34 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		if ( [ids[list] count] )
 			[[self storeForList:list] purgeClippingsWithIds:ids[list]];
 	if ( ownLogNeedsRewrite )
-		[self rewriteOwnLog];
+		[self maintainOwnLog];
 }
 
 -(void) classifyContentIds:(NSArray *)cids as:(NSString *)cls
 {
+	if ( stopped )
+		return;
 	NSMutableData *lines = [NSMutableData data];
 	for ( NSString *cid in [NSOrderedSet orderedSetWithArray:cids] ) {
 		int64_t at = [self nextLocalAtAfter:0];
 		if ( ![classifier applyClass:cls toContentId:cid at:at machine:machineId] )
 			continue;
-		[lines appendData:[self lineForEvent:@{@"v": @1, @"op": @"class", @"cid": cid, @"cls": cls, @"at": @(at), @"m": machineId}] ?: [NSData data]];
+		NSData *line = [self lineForEvent:@{@"v": @1, @"op": @"class", @"cid": cid, @"cls": cls, @"at": @(at), @"m": machineId}];
+		if ( !line )
+			lines = nil;
+		else
+			[lines appendData:line];
 		ownLogNeedsRewrite = YES;
 	}
 	[self appendToOwnLog:lines];
 	if ( ownLogNeedsRewrite )
-		[self rewriteOwnLog];
+		[self maintainOwnLog];
 }
 
 - (void)storeDidClear:(FlycutStore *)store
 {
 	[historyDB storeDidClear:store];
-	if ( applyingRemoteChanges )
+	if ( stopped || localWriteFailed || applyingRemoteChanges )
 		return;
 
 	// The clear covers everything this machine has seen in the list, whatever the other machines' clocks say.
@@ -524,15 +723,21 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	return [NSString stringWithFormat:@"sync-read:%@/%@", folder, name];
 }
 
--(NSArray *) otherLogNames
+-(NSArray *) otherLogNamesWithPlaceholders:(BOOL *)unresolved
 {
 	NSMutableArray *names = [NSMutableArray array];
 	NSString *ownName = [[self ownLogPath] lastPathComponent];
-	for ( NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:folder error:nil] ) {
+	NSArray *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:folder error:nil];
+	if ( !entries )
+		return nil;
+	for ( NSString *name in entries ) {
 		// iCloud Drive leaves ".<name>.icloud" in place of a file it hasn't downloaded; ask for it.
 		if ( [name hasPrefix:@"."] && [name hasSuffix:@".jsonl.icloud"] ) {
 			NSString *realName = [[name substringFromIndex:1] stringByDeletingPathExtension];
-			[[NSFileManager defaultManager] startDownloadingUbiquitousItemAtURL:[NSURL fileURLWithPath:[folder stringByAppendingPathComponent:realName]] error:nil];
+			if ( ![entries containsObject:realName] ) {
+				*unresolved = YES;
+				[[NSFileManager defaultManager] startDownloadingUbiquitousItemAtURL:[NSURL fileURLWithPath:[folder stringByAppendingPathComponent:realName]] error:nil];
+			}
 			continue;
 		}
 		if ( [name hasPrefix:@"."] || ![[name pathExtension] isEqualToString:kLogExtension] || [name isEqualToString:ownName] )
@@ -546,7 +751,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 // Reads the complete lines appended since the last read, each as {"event", "position"}: the read position
 // just past its line. A file that no longer has the bytes the last read ended with was rewritten (compacted,
 // or replaced by the sync tool), so it is read from the start; applying an event twice changes nothing.
--(NSArray *) newEventsInFile:(NSString *)name
+-(NSArray *) newEventsInFile:(NSString *)name complete:(BOOL *)complete
 {
 	NSString *path = [folder stringByAppendingPathComponent:name];
 	NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
@@ -573,6 +778,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	NSUInteger end = [data length];
 	while ( end > 0 && bytes[end - 1] != '\n' )
 		end--;
+	*complete = end == [data length];
 	if ( end == 0 )
 		return @[];
 
@@ -612,10 +818,18 @@ static NSString *PurgeKey(int list, NSString *clipId)
 
 -(void) poll
 {
+	if ( stopped )
+		return;
 	BOOL changed = NO;
-	for ( NSString *name in [self otherLogNames] ) {
+	BOOL unresolved = NO;
+	NSArray *names = [self otherLogNamesWithPlaceholders:&unresolved];
+	pollComplete = names != nil && !unresolved;
+	for ( NSString *name in names ) {
 		[otherMachines addObject:[name stringByDeletingPathExtension]];
-		NSArray *events = [self newEventsInFile:name];
+		BOOL complete = NO;
+		NSArray *events = [self newEventsInFile:name complete:&complete];
+		if ( !complete )
+			pollComplete = NO;
 		if ( [events count] == 0 )
 			continue;
 
@@ -625,8 +839,10 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		for ( NSDictionary *entry in events ) {
 			NSDictionary *event = [entry objectForKey:@"event"];
 			FlycutEventOutcome outcome = event == (id)[NSNull null] ? FlycutEventIgnored : [self applyEvent:event];
-			if ( outcome == FlycutEventWaiting )
+			if ( outcome == FlycutEventWaiting ) {
+				pollComplete = NO;
 				break;
+			}
 			changed |= outcome == FlycutEventApplied;
 			nextPosition = [entry objectForKey:@"position"];
 		}
@@ -636,9 +852,8 @@ static NSString *PurgeKey(int list, NSString *clipId)
 			[historyDB setMetaValue:nextPosition forKey:[self readPositionKeyForFile:name]];
 		[historyDB commitTransaction];
 	}
-	// Before the server mirror's next upload, so this machine never sends lines a purge voided, or credentials unsealed.
-	if ( ownLogNeedsRewrite )
-		[self rewriteOwnLog];
+	if ( !pollComplete )
+		incompletePollRevision++;
 	if ( changed && didApplyRemoteChanges )
 		didApplyRemoteChanges();
 	if ( [purgedTexts count] && didPurgeClippings ) {
@@ -698,7 +913,11 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		if ( ![contents isKindOfClass:[NSString class]] || [contents length] == 0 )
 			return FlycutEventIgnored;
 		if ( sealed && ![[event objectForKey:@"described"] boolValue] )
+		{
+			NSUInteger generation = [classifier generation];
 			[classifier noteSealedText:contents];
+			ownLogNeedsRewrite |= generation != [classifier generation];
+		}
 		BOOL missingData = NO;
 		NSArray *items = [self clippingItemsOfEvent:event fromMachine:machine missingData:&missingData];
 		if ( missingData && NowMilliseconds() - at < kMissingBlobWaitMilliseconds )
@@ -831,28 +1050,300 @@ static NSString *PurgeKey(int list, NSString *clipId)
 
 #pragma mark Sealing
 
+-(NSDictionary *) ownLogPolicy
+{
+	return @{@"version": @2, @"build": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"fixture",
+			 @"classifier": [classifier rewritePolicy], @"purges": [[purges copy] autorelease],
+			 @"compact": @(compactionThreshold), @"sealing": sealingRevision ?: (crypto ? @"unknown" : @"folder")};
+}
+
+-(void) prepareOwnLogForUpload:(FlycutOwnLogCompletion)completion
+{
+	if ( !started || localWriteFailed || needsInitialExport ) {
+		completion(nil, nil, nil);
+		return;
+	}
+	[self poll];
+	if ( !started || localWriteFailed || !pollComplete ) {
+		completion(nil, nil, nil);
+		return;
+	}
+	[uploadWaiters addObject:[[completion copy] autorelease]];
+	[self maintainOwnLog];
+}
+
+-(void) finishOwnLogWaiters:(NSData *)log identity:(NSArray *)identity
+{
+	NSArray *waiters = [[uploadWaiters copy] autorelease];
+	[uploadWaiters removeAllObjects];
+	NSUInteger epoch = lifetime, revision = logRevision, classifierGeneration = [classifier generation];
+	NSUInteger incomplete = incompletePollRevision;
+	BOOL (^isCurrent)(void) = identity ? [[^BOOL {
+		return started && lifetime == epoch && logRevision == revision && pollComplete && incompletePollRevision == incomplete
+			&& !ownLogNeedsRewrite && !localWriteFailed
+			&& [classifier generation] == classifierGeneration && [LogIdentity([self ownLogPath]) isEqual:identity];
+	} copy] autorelease] : nil;
+	for ( FlycutOwnLogCompletion completion in waiters )
+		completion(log, [identity firstObject], isCurrent);
+}
+
+-(void) maintainOwnLog
+{
+	if ( !started || !pollComplete || localWriteFailed || needsInitialExport || maintainingOwnLog )
+		return;
+	NSString *path = [self ownLogPath];
+	NSArray *identity = LogIdentity(path);
+	NSDictionary *policy = [self ownLogPolicy];
+	BOOL known = !startupMaintenance && !ownLogNeedsRewrite && [identity isEqual:validatedIdentity] && [policy isEqual:validatedPolicy];
+	BOOL verifyAppend = !startupMaintenance && !ownLogNeedsRewrite && [appendedSinceValidation length] && [policy isEqual:validatedPolicy];
+	NSData *expectedTail = verifyAppend ? [[appendedSinceValidation copy] autorelease] : nil;
+	NSString *prefixSignature = [[validatedSignature retain] autorelease];
+	NSUInteger prefixLength = verifyAppend ? [[validatedIdentity objectAtIndex:2] unsignedIntegerValue] : 0;
+	NSUInteger epoch = lifetime, revision = logRevision;
+	NSUInteger incomplete = incompletePollRevision;
+	NSString *key = [@"sync-own-log-checkpoint:" stringByAppendingString:path];
+	BOOL cacheable = !crypto || [sealingRevision length] > 0;
+	NSString *cleanupKey = [@"sync-own-log-cleanup:" stringByAppendingString:path];
+	NSString *pendingCleanupRecord = nil;
+	BOOL readCleanup = [historyDB readMetaValue:&pendingCleanupRecord forKey:cleanupKey];
+	NSData *cleanupData = [pendingCleanupRecord dataUsingEncoding:NSUTF8StringEncoding];
+	NSArray *pendingCleanup = cleanupData ? [NSJSONSerialization JSONObjectWithData:cleanupData options:0 error:nil] : nil;
+	if ( !readCleanup || (pendingCleanupRecord && ![pendingCleanup isKindOfClass:[NSArray class]]) ) {
+		[self failMaintenanceForLifetime:epoch reason:@"cannot read pending sync blob cleanup"];
+		return;
+	}
+	if ( known && [pendingCleanup count] == 0 && [uploadWaiters count] == 0 )
+		return;
+	maintainingOwnLog = YES;
+	NSString *checkpoint = cacheable ? [historyDB metaValueForKey:key] : nil;
+	BOOL compact = startupMaintenance;
+	NSTimeInterval startedAt = [[NSProcessInfo processInfo] systemUptime];
+	FlycutFolderSync *snapshot = [[[FlycutFolderSync alloc] init] autorelease];
+	snapshot->folder = [folder copy];
+	snapshot->machineId = [machineId copy];
+	snapshot->purges = [purges mutableCopy];
+	snapshot->classifier = [[classifier detachedSnapshot] retain];
+	snapshot->crypto = [crypto retain];
+	snapshot->compactionThreshold = compactionThreshold;
+	snapshot->stagedBlobs = [[NSMutableDictionary alloc] init];
+	dispatch_async(OwnLogQueue(), ^{
+		@autoreleasepool {
+			NSData *original = identity ? ReadOwnLog(path, identity) : nil;
+			BOOL complete = [original length] == 0 || ((const char *)[original bytes])[[original length] - 1] == '\n';
+			NSString *inputSignature = original ? [FlycutBlobStore addressOfData:original] : nil;
+			NSData *policyBytes = [NSJSONSerialization dataWithJSONObject:policy options:NSJSONWritingSortedKeys error:nil];
+			NSString *fingerprint = original && policyBytes ? [NSString stringWithFormat:@"%@/%@/%@", identity,
+				inputSignature, [FlycutBlobStore addressOfData:policyBytes]] : nil;
+			BOOL hit = complete && [fingerprint isEqual:checkpoint];
+			BOOL verifiedKnown = known && [prefixSignature isEqual:inputSignature];
+			BOOL verifiedAppend = expectedTail && [original length] == prefixLength + [expectedTail length]
+				&& [expectedTail isEqualToData:[original subdataWithRange:NSMakeRange(prefixLength, [expectedTail length])]]
+				&& [prefixSignature isEqual:[FlycutBlobStore addressOfData:[original subdataWithRange:NSMakeRange(0, prefixLength)]]];
+			BOOL dropped = NO;
+			NSData *final = complete ? original : nil;
+			if ( final && !verifiedKnown && !hit && !verifiedAppend ) {
+				BOOL anotherPass;
+				do {
+					NSUInteger generation = [snapshot->classifier generation];
+					BOOL passDropped = NO;
+					final = [snapshot rewriteData:final dropped:&passDropped];
+					dropped |= passDropped;
+					anotherPass = final && generation != [snapshot->classifier generation];
+				} while ( anotherPass );
+				if ( final && compact )
+					final = [snapshot compactedData:final];
+			}
+			NSSet *references = final && (compact || dropped || [pendingCleanup count] || [snapshot->stagedBlobs count])
+				? [FlycutFolderSync blobAddressesInLog:final] : nil;
+			NSMutableDictionary *agedOrphans = [NSMutableDictionary dictionary];
+			if ( final && compact ) {
+				NSString *directory = [FlycutFolderSync blobDirectoryForMachine:machineId inFolder:folder];
+				NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-kUnreferencedBlobAge];
+				for ( NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:nil] ) {
+					if ( !([name hasSuffix:@".partial"] || [FlycutBlobStore isAddress:name]) || [references containsObject:name] )
+						continue;
+					NSString *candidate = [directory stringByAppendingPathComponent:name];
+					NSArray *candidateIdentity = LogIdentity(candidate);
+					if ( candidateIdentity && [[candidateIdentity objectAtIndex:3] doubleValue] < [cutoff timeIntervalSince1970] )
+						[agedOrphans setObject:candidateIdentity forKey:candidate];
+				}
+			}
+			NSString *stagingFolder = nil;
+			if ( final && final != original ) {
+				NSURL *staging = [[NSFileManager defaultManager] URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask
+									appropriateForURL:[NSURL fileURLWithPath:path] create:YES error:nil];
+				stagingFolder = [staging path];
+				if ( !stagingFolder || chmod([stagingFolder fileSystemRepresentation], 0700) != 0 )
+					final = nil;
+			}
+			NSMutableDictionary *preparedBlobs = [NSMutableDictionary dictionary];
+			for ( NSString *address in snapshot->stagedBlobs ) {
+				if ( ![references containsObject:address] )
+					continue;
+				NSString *prepared = StagePrivateFile([snapshot->stagedBlobs objectForKey:address], stagingFolder);
+				if ( !prepared ) {
+					final = nil;
+					break;
+				}
+				[preparedBlobs setObject:prepared forKey:address];
+			}
+			NSMutableSet *purgedAddresses = [NSMutableSet setWithArray:pendingCleanup ?: @[]];
+			if ( dropped && final )
+				[purgedAddresses unionSet:[FlycutFolderSync blobAddressesInLog:original]];
+			if ( references )
+				[purgedAddresses minusSet:references];
+			NSData *cleanup = [NSJSONSerialization dataWithJSONObject:[purgedAddresses allObjects] options:0 error:nil];
+			NSString *cleanupRecord = [[[NSString alloc] initWithData:cleanup encoding:NSUTF8StringEncoding] autorelease];
+			NSString *replacement = final && final != original ? StagePrivateFile(final, stagingFolder) : nil;
+			NSArray *expectedOutput = replacement ? LogIdentity(replacement) : identity;
+			NSString *bytesSignature = final == original ? inputSignature : final ? [FlycutBlobStore addressOfData:final] : nil;
+			NSMutableDictionary *finalPolicy = [[policy mutableCopy] autorelease];
+			[finalPolicy setObject:[snapshot->classifier rewritePolicy] forKey:@"classifier"];
+			NSData *serializedPolicy = [NSJSONSerialization dataWithJSONObject:finalPolicy options:NSJSONWritingSortedKeys error:nil];
+			NSString *policySignature = serializedPolicy ? [FlycutBlobStore addressOfData:serializedPolicy] : nil;
+			void (^commit)(void) = ^{
+				if ( lifetime != epoch || !started )
+					return;
+				maintainingOwnLog = NO;
+				if ( localWriteFailed || !pollComplete || incompletePollRevision != incomplete || logRevision != revision
+					|| ![policy isEqual:[self ownLogPolicy]] || (identity && ![LogIdentity(path) isEqual:identity]) ) {
+					[self finishOwnLogWaiters:nil identity:nil];
+					return;
+				}
+				if ( final && (final == original || replacement) && expectedOutput && [purgedAddresses count]
+					&& (!cleanupRecord || ![historyDB setMetaValue:cleanupRecord forKey:cleanupKey]) ) {
+					[self failMaintenanceForLifetime:epoch reason:@"cannot record pending sync blob cleanup"];
+					return;
+				}
+				NSArray *committedIdentity = final && (final == original || replacement) && expectedOutput
+					? [self publishReplacement:replacement replacingIdentity:identity expectedOutput:expectedOutput
+										   blobs:preparedBlobs purged:purgedAddresses] : nil;
+				if ( !committedIdentity ) {
+					ready = NO;
+					[self setLastError:@"cannot prepare this machine's sync history"];
+					[self finishOwnLogWaiters:nil identity:nil];
+					return;
+				}
+				if ( ([pendingCleanup count] || [purgedAddresses count]) && ![historyDB setMetaValue:@"[]" forKey:cleanupKey] ) {
+					[self failMaintenanceForLifetime:epoch reason:@"cannot finish pending sync blob cleanup"];
+					return;
+				}
+				[classifier mergeRememberedRulesFrom:snapshot->classifier];
+				[validatedIdentity release];
+				validatedIdentity = [committedIdentity retain];
+				[validatedPolicy release];
+				validatedPolicy = [finalPolicy retain];
+				[validatedSignature release];
+				validatedSignature = [bytesSignature copy];
+				[appendedSinceValidation setLength:0];
+				for ( NSString *file in agedOrphans )
+					if ( [LogIdentity(file) isEqual:[agedOrphans objectForKey:file]] )
+						unlink([file fileSystemRepresentation]);
+				if ( compact && cacheable && validatedIdentity && policySignature && !hit )
+					[historyDB setMetaValue:[NSString stringWithFormat:@"%@/%@/%@", validatedIdentity, bytesSignature, policySignature] forKey:key];
+				startupMaintenance = ownLogNeedsRewrite = NO;
+				ready = YES;
+				if ( compact )
+					NSLog(@"Flycut sync: startup log maintenance %@ in %.0f ms", hit ? @"checkpoint hit" : @"scanned",
+						  ([[NSProcessInfo processInfo] systemUptime] - startedAt) * 1000);
+				[self setLastError:nil];
+				[self finishOwnLogWaiters:final identity:validatedIdentity];
+			};
+			if ( replacement && !snapshot->crypto ) {
+				NSFileCoordinator *coordinator = [[[NSFileCoordinator alloc] initWithFilePresenter:nil] autorelease];
+				NSError *error = nil;
+				[coordinator coordinateWritingItemAtURL:[NSURL fileURLWithPath:path] options:NSFileCoordinatorWritingForReplacing
+												 error:&error byAccessor:^(NSURL *url) {
+					if ( [[url path] isEqual:path] )
+						dispatch_sync(dispatch_get_main_queue(), commit);
+					else
+						dispatch_async(dispatch_get_main_queue(), ^{ [self failMaintenanceForLifetime:epoch reason:@"cannot coordinate this machine's sync history"]; });
+				}];
+				if ( error )
+					dispatch_async(dispatch_get_main_queue(), ^{ [self failMaintenanceForLifetime:epoch reason:@"cannot coordinate this machine's sync history"]; });
+				unlink([replacement fileSystemRepresentation]);
+			} else if ( replacement || [preparedBlobs count] ) {
+				dispatch_sync(dispatch_get_main_queue(), commit);
+				if ( replacement )
+					unlink([replacement fileSystemRepresentation]);
+			} else {
+				dispatch_async(dispatch_get_main_queue(), commit);
+			}
+			for ( NSString *file in [preparedBlobs allValues] )
+				unlink([file fileSystemRepresentation]);
+			if ( stagingFolder )
+				rmdir([stagingFolder fileSystemRepresentation]);
+		}
+	});
+}
+
+-(void) failMaintenanceForLifetime:(NSUInteger)epoch reason:(NSString *)reason
+{
+	if ( !started || lifetime != epoch )
+		return;
+	maintainingOwnLog = NO;
+	ready = NO;
+	[self setLastError:reason];
+	[self finishOwnLogWaiters:nil identity:nil];
+}
+
+-(NSArray *) publishReplacement:(NSString *)replacement replacingIdentity:(NSArray *)identity expectedOutput:(NSArray *)expectedOutput
+						   blobs:(NSDictionary *)blobs purged:(NSSet *)purged
+{
+	FlycutBlobStore *ownBlobs = ([blobs count] || [purged count]) ? [self blobsOfMachine:machineId] : nil;
+	for ( NSString *address in blobs ) {
+		NSString *target = [ownBlobs pathForAddress:address];
+		if ( !target || (![ownBlobs hasAddress:address] && rename([[blobs objectForKey:address] fileSystemRepresentation], [target fileSystemRepresentation]) != 0) )
+			return nil;
+	}
+	NSString *path = [self ownLogPath];
+	if ( ![LogIdentity(path) isEqual:identity] )
+		return nil;
+	if ( replacement && rename([replacement fileSystemRepresentation], [path fileSystemRepresentation]) != 0 )
+		return nil;
+	NSArray *committed = LogIdentity(path);
+	NSRange unchangedByRename = NSMakeRange(0, 5);
+	if ( ![[committed subarrayWithRange:unchangedByRename] isEqual:[expectedOutput subarrayWithRange:unchangedByRename]] )
+		return nil;
+	for ( NSString *address in purged ) {
+		NSString *blobPath = [ownBlobs pathForAddress:address];
+		if ( blobPath && unlink([blobPath fileSystemRepresentation]) != 0 && errno != ENOENT )
+			return nil;
+	}
+	return committed;
+}
+
+-(NSString *) storeRewrittenBlob:(NSData *)data in:(FlycutBlobStore *)store
+{
+	if ( [data length] > UINT32_MAX )
+		return nil;
+	if ( !stagedBlobs )
+		return [store storeData:data];
+	if ( !data )
+		return nil;
+	NSString *address = [FlycutBlobStore addressOfData:data];
+	[stagedBlobs setObject:data forKey:address];
+	return address;
+}
+
 // Brings this machine's file in line with what is known now: lines a purge voided go (and the blobs only they
 // referred to, at once), credentials written in plain text are sealed, and lines of texts the user classified plain
 // are opened again. Lines that need no change are kept byte for byte; the file is only replaced when one did.
 // Runs at start and whenever a class or purge arrived, before the server mirror uploads the file.
--(void) rewriteOwnLog
+-(NSData *) rewriteData:(NSData *)data dropped:(BOOL *)didDrop
 {
-	ownLogNeedsRewrite = NO;
-	NSData *data = [NSData dataWithContentsOfFile:[self ownLogPath]];
-	if ( !data )
-		return;
 	NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
-	if ( !text ) {
-		[self setLastError:[NSString stringWithFormat:@"cannot read %@ to rewrite it", [self ownLogPath]]];
-		return;
-	}
+	if ( !text )
+		return nil;
 	NSMutableData *rewritten = [NSMutableData dataWithCapacity:[data length]];
 	NSUInteger dropped = 0, sealed = 0, opened = 0;
 	for ( NSString *line in [text componentsSeparatedByString:@"\n"] ) {
 		if ( [line length] == 0 )
 			continue;
 		NSMutableDictionary *event = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding]
-																	 options:NSJSONReadingMutableContainers error:nil];
+															 options:NSJSONReadingMutableContainers error:nil];
+		if ( crypto && ![event isKindOfClass:[NSMutableDictionary class]] )
+			return nil;
 		NSString *op = [event isKindOfClass:[NSMutableDictionary class]] ? [event objectForKey:@"op"] : nil;
 		if ( [op isEqual:@"put"] || [op isEqual:@"del"] ) {
 			NSString *key = PurgeKey([[event objectForKey:@"list"] intValue], [self stringIn:event forKey:@"id"]);
@@ -861,31 +1352,29 @@ static NSString *PurgeKey(int list, NSString *clipId)
 				continue;
 			}
 		}
-		if ( [op isEqual:@"put"] && [self sealContentsOfEvent:event] ) {
+		if ( [op isEqual:@"put"] && [self eventNeedsSealing:event] ) {
+			if ( ![self sealContentsOfEvent:event] )
+				return nil;
 			sealed++;
-			[rewritten appendData:[self lineForEvent:event]];
+			NSData *lineData = [self lineForEvent:event];
+			if ( !lineData )
+				return nil;
+			[rewritten appendData:lineData];
 			continue;
 		}
 		if ( [op isEqual:@"put"] && [self openContentsOfEvent:event] ) {
 			opened++;
-			[rewritten appendData:[self lineForEvent:event]];
+			NSData *lineData = [self lineForEvent:event];
+			if ( !lineData )
+				return nil;
+			[rewritten appendData:lineData];
 			continue;
 		}
 		[rewritten appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
 		[rewritten appendBytes:"\n" length:1];
 	}
-	if ( dropped + sealed + opened == 0 )
-		return;
-	if ( ![self replaceOwnLogWith:rewritten] )
-		return;
-	NSLog(@"Flycut sync: rewrote %@: %lu purged line(s) dropped, %lu sealed, %lu opened", [self ownLogPath],
-		  (unsigned long)dropped, (unsigned long)sealed, (unsigned long)opened);
-	if ( dropped ) {
-		NSMutableSet *gone = [NSMutableSet setWithSet:[FlycutFolderSync blobAddressesInLog:data]];
-		[gone minusSet:[FlycutFolderSync blobAddressesInLog:rewritten]];
-		if ( [gone count] )
-			[[self blobsOfMachine:machineId] removeAddresses:gone alsoFromDirectories:@[]];
-	}
+	*didDrop = dropped != 0;
+	return dropped + sealed + opened == 0 ? data : rewritten;
 }
 
 // A sealed line of a text the user classified plain gets its contents and data back in the open. Returns whether it did.
@@ -908,7 +1397,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 			}
 			NSData *sealedData = [ownBlobs dataAtAddress:[representation objectForKey:@"b"]];
 			NSData *plain = sealedData ? [crypto openData:sealedData] : nil;
-			NSString *address = plain ? [ownBlobs storeData:plain] : nil;
+			NSString *address = plain ? [self storeRewrittenBlob:plain in:ownBlobs] : nil;
 			if ( !address )
 				continue;
 			NSMutableDictionary *openedRepresentation = [[representation mutableCopy] autorelease];
@@ -927,30 +1416,15 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	return YES;
 }
 
-// Written beside the file and renamed over it, so readers see the old or the new one.
--(BOOL) replaceOwnLogWith:(NSData *)data
-{
-	NSString *temporaryPath = [[self ownLogPath] stringByAppendingPathExtension:@"rewriting"];
-	if ( ![data writeToFile:temporaryPath atomically:NO]
-		|| chmod([temporaryPath fileSystemRepresentation], 0600) != 0
-		|| rename([temporaryPath fileSystemRepresentation], [[self ownLogPath] fileSystemRepresentation]) != 0 ) {
-		[[NSFileManager defaultManager] removeItemAtPath:temporaryPath error:nil];
-		[self setLastError:[NSString stringWithFormat:@"cannot rewrite %@", [self ownLogPath]]];
-		return NO;
-	}
-	return YES;
-}
-
 #pragma mark Compaction
 
 // Keeps only the newest event per clipping (and the newest clear per list) once the file has grown to
 // more than twice that. Written beside the file and renamed over it, so readers see the old or the new one.
--(void) compactOwnLogIfNeeded
+-(NSData *) compactedData:(NSData *)data
 {
-	NSData *data = [NSData dataWithContentsOfFile:[self ownLogPath]];
 	NSArray *lines = [[[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] componentsSeparatedByString:@"\n"];
 	if ( [lines count] < compactionThreshold )
-		return;
+		return data;
 
 	NSMutableDictionary *latest = [NSMutableDictionary dictionary];
 	NSMutableArray *order = [NSMutableArray array];
@@ -973,7 +1447,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[latest setObject:@{@"line": line, @"event": event} forKey:key];
 	}
 	if ( [latest count] * 2 > eventCount )
-		return;
+		return data;
 
 	NSMutableData *compacted = [NSMutableData data];
 	for ( NSString *key in order ) {
@@ -990,19 +1464,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[compacted appendBytes:"\n" length:1];
 	}
 
-	if ( ![self replaceOwnLogWith:compacted] )
-		return;
-	NSLog(@"Flycut sync: compacted %@ from %lu to %lu events", [self ownLogPath], (unsigned long)eventCount, (unsigned long)[latest count]);
-}
-
--(void) removeUnreferencedOwnBlobs
-{
-	NSData *log = [NSData dataWithContentsOfFile:[self ownLogPath]];
-	if ( !log )
-		return;
-	NSUInteger removed = [[self blobsOfMachine:machineId] removeBlobsExcept:[FlycutFolderSync blobAddressesInLog:log] olderThan:kUnreferencedBlobAge];
-	if ( removed )
-		NSLog(@"Flycut sync: removed %lu blob(s) no line of %@ refers to", (unsigned long)removed, [self ownLogPath]);
+	return compacted;
 }
 
 -(void) dealloc
@@ -1020,6 +1482,13 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	[crypto release];
 	[classifier release];
 	[purges release];
+	[sealingRevision release];
+	[uploadWaiters release];
+	[validatedIdentity release];
+	[validatedPolicy release];
+	[validatedSignature release];
+	[appendedSinceValidation release];
+	[stagedBlobs release];
 	[purgedTexts release];
 	[didPurgeClippings release];
 	[blobStore release];

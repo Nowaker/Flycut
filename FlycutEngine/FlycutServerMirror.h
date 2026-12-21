@@ -12,6 +12,7 @@
 // unchanged. Network work happens on a background queue; completion handlers run on the main thread.
 
 #import <Foundation/Foundation.h>
+#import "FlycutFolderSync.h"
 
 @class FlycutClipping, FlycutBlobStore;
 
@@ -27,15 +28,14 @@
 -(void) syncWithCompletion:(void (^)(BOOL downloaded))completion;
 
 // Repeats syncWithCompletion: every interval until stopped.
--(void) startWithInterval:(NSTimeInterval)interval onDownload:(void (^)(void))onDownload;
+-(void) startWithInterval:(NSTimeInterval)interval;
 -(void) stop;
 
 @property (nonatomic, readonly) NSString *localFolder;
 @property (nonatomic, readonly) NSURL *serverURL;
 @property (atomic, readonly) NSString *lastError;	// nil after a round that went through
-// Run on the main thread after a round downloaded something and before it uploads this machine's log: where
-// FlycutFolderSync applies what came, so purges and classes reach this machine's log before it goes up.
-@property (nonatomic, copy) void (^beforeUpload)(void);
+// On main, after each successful download phase. Only an approved snapshot can be uploaded.
+@property (nonatomic, copy) void (^beforeUpload)(FlycutOwnLogCompletion completion);
 
 // The server's web history (/web/). A one-time link that signs a browser in; it works once, within two minutes.
 -(void) requestWebAdmission:(void (^)(NSURL *link, NSString *error))completion;
@@ -71,6 +71,7 @@
 // The bearer token: read from the token file when one is set, so it can be provisioned without the GUI
 // session a keychain write needs, otherwise kept in the login keychain.
 +(NSString *) tokenForServerURL:(NSURL *)serverURL;
++(NSString *) tokenForServerURL:(NSURL *)serverURL revision:(NSString **)revision;
 +(void) setToken:(NSString *)token forServerURL:(NSURL *)serverURL;
 
 @end

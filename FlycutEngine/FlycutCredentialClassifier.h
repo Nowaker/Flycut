@@ -36,6 +36,11 @@ extern NSString *const FlycutCredentialClassPlain;		// "plain"
 // Changes whenever a decision may have: a class, a remembered text, the key.
 @property (nonatomic, readonly) NSUInteger generation;
 
+// The snapshot has its own classifier dictionaries and no database connection.
+-(FlycutCredentialClassifier *) detachedSnapshot;
+-(NSDictionary *) rewritePolicy;
+-(void) mergeRememberedRulesFrom:(FlycutCredentialClassifier *)snapshot;
+
 -(NSString *) contentIdOfText:(NSString *)text;
 // nil for a clipping without text of its own (an image, described by its contents).
 -(NSString *) contentIdOfClipping:(FlycutClipping *)clipping;

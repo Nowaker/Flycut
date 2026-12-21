@@ -16,6 +16,8 @@
 
 @interface FlycutCredentialDetector : NSObject
 
+@property (nonatomic, readonly) NSString *policySignature;
+
 // Rules from credential-rules.json in the main bundle.
 +(instancetype) sharedDetector;
 

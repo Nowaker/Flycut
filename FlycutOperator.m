@@ -382,16 +382,16 @@
 
 -(void) stopFolderSync
 {
+	[serverMirror stop];
+	[folderSync stop];
 	// The stores don't retain their persistence, so they must stop using the sync before it goes.
 	if ( folderSync && clippingStore.persistence == (id<FlycutStorePersistence>)folderSync ) {
 		clippingStore.persistence = historyDB;
 		favoritesStore.persistence = historyDB;
 	}
-	[serverMirror stop];
 	[serverMirror release];
 	serverMirror = nil;
 	[[FlycutCredentialClassifier sharedClassifier] setContentKey:nil];
-	[folderSync stop];
 	[folderSync release];
 	folderSync = nil;
 }
@@ -409,11 +409,12 @@
 	NSString *folder = nil;
 	NSURL *server = nil;
 	NSString *token = nil;
+	NSString *sealingRevision = nil;
 	NSString *problem = nil;
 
 	if ( persisting && [defaults boolForKey:@"syncServerEnabled"] ) {
 		server = [NSURL URLWithString:[[defaults stringForKey:@"syncServerURL"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @""];
-		token = [FlycutServerMirror tokenForServerURL:server];
+		token = [FlycutServerMirror tokenForServerURL:server revision:&sealingRevision];
 		NSString *scheme = [[server scheme] lowercaseString];
 		if ( !([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"]) || [[server host] length] == 0 )
 			problem = @"enter the server's address, starting with https:// (or http:// on your tailnet)";
@@ -430,7 +431,9 @@
 	}
 
 	BOOL sameServer = (nil == server && nil == serverMirror) || [[serverMirror serverURL] isEqual:server];
-	if ( folderSync && folder && sameServer && [[folderSync folder] isEqualToString:[folder stringByStandardizingPath]] )
+	NSString *configuredSealing = sealingRevision ? [NSString stringWithFormat:@"%@/%@", [server absoluteString], sealingRevision] : nil;
+	BOOL sameSealing = (!configuredSealing && ![folderSync sealingRevision]) || [configuredSealing isEqual:[folderSync sealingRevision]];
+	if ( folderSync && folder && sameServer && sameSealing && [[folderSync folder] isEqualToString:[folder stringByStandardizingPath]] )
 		return;
 	BOOL attached = nil != clippingStore.persistence;
 	[self stopFolderSync];
@@ -464,32 +467,33 @@
 				[self attachHistoryDB];
 			return;
 		}
-		[serverMirror startWithInterval:3 onDownload:^{
-			[sync poll];
-		}];
 	};
 	if ( !server ) {
-		startSync();
+		dispatch_async(dispatch_get_main_queue(), startSync);
 		return;
 	}
 	serverMirror = [[FlycutServerMirror alloc] initWithServerURL:server token:token localFolder:folder machineId:[folderSync machineId]];
 	// Every client with the token can read credentials; someone reading the server's files can't.
 	FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:token] autorelease];
 	[folderSync setCrypto:crypto];
+	[folderSync setSealingRevision:configuredSealing];
 	// Content ids under the token's key, so classes made on any machine name the same texts here.
 	[[FlycutCredentialClassifier sharedClassifier] setContentKey:crypto];
 	// Purges and classes that came down are applied to this machine's log before it goes up.
-	[serverMirror setBeforeUpload:^{
-		[sync poll];
-	}];
-	// The first time, what the other machines have is fetched before this machine's history is shared, so their deletions stand.
-	NSString *ownLog = [folder stringByAppendingPathComponent:[[folderSync machineId] stringByAppendingPathExtension:@"jsonl"]];
-	if ( [[NSFileManager defaultManager] fileExistsAtPath:ownLog] )
-		startSync();
-	else
-		[serverMirror syncWithCompletion:^(BOOL downloaded) {
+	FlycutServerMirror *mirror = serverMirror;
+	[mirror setBeforeUpload:^(FlycutOwnLogCompletion acknowledge) {
+		if ( [sync needsInitialExport] && folderSync == sync )
 			startSync();
-		}];
+		[sync prepareOwnLogForUpload:acknowledge];
+	}];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if ( folderSync != sync || serverMirror != mirror )
+			return;
+		if ( ![sync needsInitialExport] )
+			startSync();
+		if ( folderSync == sync )
+			[mirror startWithInterval:3];
+	});
 }
 
 -(void) noteTextsPurged:(NSArray *)texts
@@ -547,6 +551,8 @@
 		return [NSString stringWithFormat:@"Not syncing: %@.", folderSyncError];
 	if ( !folderSync )
 		return @"Off.";
+	if ( ![folderSync ready] && ![folderSync lastError] && ![serverMirror lastError] )
+		return @"Starting sync…";
 	NSUInteger others = [folderSync otherMachineCount];
 	NSString *machines = others == 1 ? @"1 other Mac or PC" : [NSString stringWithFormat:@"%lu other Macs or PCs", (unsigned long)others];
 	NSString *through = serverMirror ? [NSString stringWithFormat:@" through %@", [[serverMirror serverURL] host]] : @"";
@@ -1799,6 +1805,9 @@
 }
 
 - (void)applicationWillTerminate {
+#ifdef FLYCUT_MAC
+	[self stopFolderSync];
+#endif
 	if ( [[NSUserDefaults standardUserDefaults] integerForKey:@"savePreference"] >= 1 ) {
 		DLog(@"Saving on exit");
         [self saveEngine];

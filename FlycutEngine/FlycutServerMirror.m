@@ -7,7 +7,6 @@
 //
 
 #import "FlycutServerMirror.h"
-#import "FlycutFolderSync.h"
 #import "FlycutBlobStore.h"
 #import "FlycutClipping.h"
 #import "FlycutSyncCrypto.h"
@@ -24,6 +23,8 @@ static NSString *const kUploadStateName = @".upload-state.json";
 	NSString *machineId;
 	NSURLSession *session;
 	dispatch_queue_t queue;
+	BOOL stopped;
+	BOOL (^uploadPermit)(void);
 	NSTimer *timer;
 	BOOL roundInFlight;
 }
@@ -60,21 +61,48 @@ static NSString *const kUploadStateName = @".upload-state.json";
 
 +(NSString *) tokenForServerURL:(NSURL *)aServerURL
 {
+	return [self tokenForServerURL:aServerURL revision:NULL];
+}
+
++(NSString *) tokenForServerURL:(NSURL *)aServerURL revision:(NSString **)revision
+{
+	if ( revision )
+		*revision = nil;
 	if ( !aServerURL )
 		return nil;
 	NSString *file = [self tokenFilePath];
 	if ( file ) {
+		struct stat before, after;
+		BOOL identified = revision && stat([file fileSystemRepresentation], &before) == 0;
 		NSString *contents = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
 		NSString *value = [contents stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+		if ( identified && stat([file fileSystemRepresentation], &after) == 0 && before.st_dev == after.st_dev
+			&& before.st_ino == after.st_ino && before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec
+			&& before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec )
+			*revision = [NSString stringWithFormat:@"file:%llu:%llu:%lld:%ld", (unsigned long long)after.st_dev,
+				(unsigned long long)after.st_ino, (long long)after.st_ctimespec.tv_sec, after.st_ctimespec.tv_nsec];
 		return [value length] ? value : nil;
 	}
 	NSMutableDictionary *query = [[[self keychainQueryForServerURL:aServerURL] mutableCopy] autorelease];
 	[query setObject:@YES forKey:(id)kSecReturnData];
+	if ( revision ) {
+		[query setObject:@YES forKey:(id)kSecReturnAttributes];
+		[query setObject:@YES forKey:(id)kSecReturnPersistentRef];
+	}
 	[query setObject:(id)kSecMatchLimitOne forKey:(id)kSecMatchLimit];
 	CFTypeRef data = NULL;
 	if ( SecItemCopyMatching((CFDictionaryRef)query, &data) != errSecSuccess || !data )
 		return nil;
-	NSString *value = [[[NSString alloc] initWithData:(NSData *)data encoding:NSUTF8StringEncoding] autorelease];
+	NSData *tokenData = (NSData *)data;
+	if ( revision ) {
+		NSDictionary *item = (NSDictionary *)data;
+		tokenData = [item objectForKey:(id)kSecValueData];
+		NSData *identity = [item objectForKey:(id)kSecValuePersistentRef];
+		NSDate *modified = [item objectForKey:(id)kSecAttrModificationDate];
+		if ( identity && modified )
+			*revision = [NSString stringWithFormat:@"keychain:%@:%f", [identity base64EncodedStringWithOptions:0], [modified timeIntervalSinceReferenceDate]];
+	}
+	NSString *value = [[[NSString alloc] initWithData:tokenData encoding:NSUTF8StringEncoding] autorelease];
 	CFRelease(data);
 	return value;
 }
@@ -116,21 +144,23 @@ static NSString *const kUploadStateName = @".upload-state.json";
 	return self;
 }
 
--(void) startWithInterval:(NSTimeInterval)interval onDownload:(void (^)(void))onDownload
+-(void) startWithInterval:(NSTimeInterval)interval
 {
-	[self stop];
-	void (^handler)(void) = [[onDownload copy] autorelease];
+	[timer invalidate];
+	[timer release];
 	timer = [[NSTimer timerWithTimeInterval:interval repeats:YES block:^(NSTimer *t) {
-		[self syncWithCompletion:^(BOOL downloaded) {
-			if ( downloaded && handler )
-				handler();
-		}];
+		[self syncWithCompletion:nil];
 	}] retain];
 	[[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+	[timer fire];
 }
 
 -(void) stop
 {
+	@synchronized (self) {
+		stopped = YES;
+		[session invalidateAndCancel];
+	}
 	[timer invalidate];
 	[timer release];
 	timer = nil;
@@ -139,26 +169,47 @@ static NSString *const kUploadStateName = @".upload-state.json";
 -(void) syncWithCompletion:(void (^)(BOOL downloaded))completion
 {
 	// A slow server must not pile up rounds behind each other.
-	if ( roundInFlight )
+	if ( stopped || roundInFlight )
 		return;
 	roundInFlight = YES;
 	void (^handler)(BOOL) = [[completion copy] autorelease];
-	[self retain];
 	dispatch_async(queue, ^{
-		NSString *error = nil;
-		BOOL downloaded = NO;
 		@autoreleasepool {
-			downloaded = [self runRoundWithError:&error];
-			[error retain];
+			NSString *error = nil;
+			long long serverSize = -1;
+			BOOL downloaded = [self downloadRoundKnowingServerSize:&serverSize error:&error];
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if ( stopped )
+					return;
+				void (^finish)(NSString *) = ^(NSString *problem) {
+					if ( stopped )
+						return;
+					[self setLastError:problem];
+					roundInFlight = NO;
+					if ( handler )
+						handler(downloaded);
+				};
+				if ( error || !beforeUpload ) {
+					finish(error);
+					return;
+				}
+				beforeUpload(^(NSData *log, NSNumber *fileNumber, BOOL (^isCurrent)(void)) {
+					if ( !log || stopped || !isCurrent || !isCurrent() ) {
+						finish(nil);
+						return;
+					}
+					dispatch_async(queue, ^{
+						@autoreleasepool {
+							NSString *uploadError = nil;
+							uploadPermit = isCurrent;
+							[self uploadLog:log fileNumber:fileNumber knowingServerSize:serverSize error:&uploadError];
+							uploadPermit = nil;
+							dispatch_async(dispatch_get_main_queue(), ^{ finish(uploadError); });
+						}
+					});
+				});
+			});
 		}
-		dispatch_async(dispatch_get_main_queue(), ^{
-			[self setLastError:error];
-			[error release];
-			roundInFlight = NO;
-			if ( handler )
-				handler(downloaded);
-			[self release];
-		});
 	});
 }
 
@@ -211,12 +262,30 @@ static NSString *QueryString(NSDictionary *parameters)
 	__block NSHTTPURLResponse *httpResponse = nil;
 	__block NSError *failure = nil;
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
-	[[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-		result = [data retain];
-		httpResponse = [(NSHTTPURLResponse *)response retain];
-		failure = [error retain];
-		dispatch_semaphore_signal(done);
-	}] resume];
+	__block BOOL submitted = NO;
+	void (^submit)(void) = ^{
+		@synchronized (self) {
+			if ( stopped )
+				return;
+			[[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+				result = [data retain];
+				httpResponse = [(NSHTTPURLResponse *)response retain];
+				failure = [error retain];
+				dispatch_semaphore_signal(done);
+			}] resume];
+			submitted = YES;
+		}
+	};
+	BOOL (^permit)(void) = uploadPermit;
+	if ( permit )
+		dispatch_sync(dispatch_get_main_queue(), ^{ if ( permit() ) submit(); });
+	else
+		submit();
+	if ( !submitted ) {
+		dispatch_release(done);
+		*errorOut = @"sync history changed; upload will retry";
+		return nil;
+	}
 	dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
 	dispatch_release(done);
 	[result autorelease];
@@ -669,7 +738,7 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 	return allPrivate;
 }
 
--(BOOL) runRoundWithError:(NSString **)errorOut
+-(BOOL) downloadRoundKnowingServerSize:(long long *)ownServerSize error:(NSString **)errorOut
 {
 	{
 		if ( [[[serverURL scheme] lowercaseString] isEqualToString:@"http"] && !HostIsLoopbackOrTailnet([serverURL host]) ) {
@@ -687,24 +756,19 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 		}
 
 		BOOL downloaded = NO;
-		long long ownServerSize = -1;
 		for ( NSDictionary *entry in logs ) {
 			NSString *machine = [entry isKindOfClass:[NSDictionary class]] ? [entry objectForKey:@"machine"] : nil;
 			if ( ![machine isKindOfClass:[NSString class]] || [machine length] == 0 || [machine containsString:@"/"] || [machine hasPrefix:@"."] )
 				continue;
 			long long size = [[entry objectForKey:@"size"] longLongValue];
 			if ( [machine isEqualToString:machineId] ) {
-				ownServerSize = size;
+				*ownServerSize = size;
 				continue;
 			}
 			downloaded |= [self downloadLogOf:machine serverSize:size error:errorOut];
 			if ( *errorOut )
 				return downloaded;
 		}
-		// What was downloaded is applied to this machine's log first, so a log purges were applied to is what goes up.
-		if ( downloaded && beforeUpload )
-			dispatch_sync(dispatch_get_main_queue(), beforeUpload);
-		[self uploadOwnLogKnowingServerSize:ownServerSize error:errorOut];
 		return downloaded;
 	}
 }
@@ -738,8 +802,12 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 			return NO;
 		if ( ![self downloadBlobsOf:machine referencedBy:appended error:errorOut] )
 			return NO;
-		if ( !AppendToFile(path, appended) )
-			*errorOut = [NSString stringWithFormat:@"cannot write %@", path];
+		@synchronized (self) {
+			if ( stopped )
+				return NO;
+			if ( !AppendToFile(path, appended) )
+				*errorOut = [NSString stringWithFormat:@"cannot write %@", path];
+		}
 		return YES;
 	}
 	if ( from > 0 ) {
@@ -749,8 +817,12 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 	}
 	if ( ![self downloadBlobsOf:machine referencedBy:data error:errorOut] )
 		return NO;
-	if ( !ReplaceFile(path, data) )
-		*errorOut = [NSString stringWithFormat:@"cannot write %@", path];
+	@synchronized (self) {
+		if ( stopped )
+			return NO;
+		if ( !ReplaceFile(path, data) )
+			*errorOut = [NSString stringWithFormat:@"cannot write %@", path];
+	}
 	return YES;
 }
 
@@ -773,7 +845,11 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 {
 	FlycutBlobStore *blobs = nil;
 	for ( NSString *address in [FlycutFolderSync blobAddressesInLog:lines] ) {
-		blobs = blobs ?: [self blobsOfMachine:machine];
+		@synchronized (self) {
+			if ( stopped )
+				return NO;
+			blobs = blobs ?: [self blobsOfMachine:machine];
+		}
 		if ( [blobs hasAddress:address] )
 			continue;
 		NSHTTPURLResponse *response = nil;
@@ -786,9 +862,13 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 			*errorOut = [NSString stringWithFormat:@"cannot download %@'s pasteboard data (HTTP %ld)", machine, (long)[response statusCode]];
 			return NO;
 		}
-		if ( ![blobs storeData:data] ) {
-			*errorOut = [NSString stringWithFormat:@"cannot write %@", [blobs directory]];
-			return NO;
+		@synchronized (self) {
+			if ( stopped )
+				return NO;
+			if ( ![blobs storeData:data] ) {
+				*errorOut = [NSString stringWithFormat:@"cannot write %@", [blobs directory]];
+				return NO;
+			}
 		}
 	}
 	return YES;
@@ -800,7 +880,12 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 	NSSet *addresses = [FlycutFolderSync blobAddressesInLog:lines];
 	if ( [addresses count] == 0 )
 		return YES;
-	FlycutBlobStore *blobs = [self blobsOfMachine:machineId];
+	FlycutBlobStore *blobs = nil;
+	@synchronized (self) {
+		if ( stopped )
+			return NO;
+		blobs = [self blobsOfMachine:machineId];
+	}
 	for ( NSString *address in addresses ) {
 		if ( [known containsObject:address] )
 			continue;
@@ -851,25 +936,10 @@ static BOOL HostIsLoopbackOrTailnet(NSString *host)
 	return [localFolder stringByAppendingPathComponent:kUploadStateName];
 }
 
-static NSString *HexString(NSData *data)
-{
-	NSMutableString *hex = [NSMutableString stringWithCapacity:[data length] * 2];
-	const unsigned char *bytes = [data bytes];
-	for ( NSUInteger i = 0; i < [data length]; i++ )
-		[hex appendFormat:@"%02x", bytes[i]];
-	return hex;
-}
-
 // The local own log is the authority: appended lines are sent as appends, and whenever the local
 // file was rewritten (compacted) or the server's copy isn't what was last sent, the whole file replaces it.
--(void) uploadOwnLogKnowingServerSize:(long long)serverSize error:(NSString **)errorOut
+-(void) uploadLog:(NSData *)local fileNumber:(NSNumber *)fileNumber knowingServerSize:(long long)serverSize error:(NSString **)errorOut
 {
-	NSString *path = [localFolder stringByAppendingPathComponent:[machineId stringByAppendingPathExtension:@"jsonl"]];
-	// The file number tells a rewritten file (compacted, or with credentials sealed) from one that only grew.
-	NSNumber *fileNumber = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] objectForKey:NSFileSystemFileNumber];
-	NSData *local = [NSData dataWithContentsOfFile:path];
-	if ( !local )
-		return;
 	NSUInteger complete = [local length];
 	const char *bytes = [local bytes];
 	while ( complete > 0 && bytes[complete - 1] != '\n' )
@@ -877,12 +947,12 @@ static NSString *HexString(NSData *data)
 
 	NSDictionary *state = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[self uploadStatePath]] ?: [NSData data] options:0 error:nil];
 	unsigned long long sent = [[state objectForKey:@"sent"] unsignedLongLongValue];
-	NSString *sentTail = [state objectForKey:@"tail"];
+	NSString *sentSignature = [state objectForKey:@"signature"];
 	long long recordedServerSize = [[state objectForKey:@"serverSize"] longLongValue];
 
 	BOOL localUnchangedSinceSent = sent <= complete && [state isKindOfClass:[NSDictionary class]]
 		&& [[state objectForKey:@"file"] isEqual:fileNumber]
-		&& [HexString([local subdataWithRange:NSMakeRange((NSUInteger)(sent - MIN(sent, kTailLength)), (NSUInteger)MIN(sent, kTailLength))]) isEqualToString:sentTail ?: @""];
+		&& [[FlycutBlobStore addressOfData:[local subdataWithRange:NSMakeRange(0, (NSUInteger)sent)]] isEqual:sentSignature];
 	BOOL serverAsSent = serverSize == recordedServerSize && serverSize >= 0;
 	if ( localUnchangedSinceSent && serverAsSent && sent == complete )
 		return;
@@ -916,8 +986,11 @@ static NSString *HexString(NSData *data)
 	}
 
 	NSDictionary *newState = @{@"sent": @(complete), @"serverSize": @(newServerSize), @"file": fileNumber ?: @0,
-							   @"tail": HexString([local subdataWithRange:NSMakeRange(complete - MIN(complete, kTailLength), MIN(complete, kTailLength))])};
-	[[NSJSONSerialization dataWithJSONObject:newState options:0 error:nil] writeToFile:[self uploadStatePath] atomically:YES];
+							   @"signature": [FlycutBlobStore addressOfData:local]};
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		if ( !stopped )
+			[[NSJSONSerialization dataWithJSONObject:newState options:0 error:nil] writeToFile:[self uploadStatePath] atomically:YES];
+	});
 }
 
 -(void) dealloc

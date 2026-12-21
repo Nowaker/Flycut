@@ -7,6 +7,7 @@
 //
 
 #import "FlycutCredentialDetector.h"
+#import "FlycutBlobStore.h"
 #include <math.h>
 
 static double ShannonEntropy(NSString *text)
@@ -38,7 +39,7 @@ static double ShannonEntropy(NSString *text)
 	NSDictionary *titles;	// rule id -> title
 }
 
-@synthesize rulesVersion;
+@synthesize rulesVersion, policySignature;
 
 +(instancetype) sharedDetector
 {
@@ -97,6 +98,8 @@ static NSSet *WordsInList(NSData *data)
 		return nil;
 	}
 	rulesVersion = [[config objectForKey:@"version"] intValue];
+	policySignature = [[NSString alloc] initWithFormat:@"%@/%@", [FlycutBlobStore addressOfData:data],
+					   wordListData ? [FlycutBlobStore addressOfData:wordListData] : @"none"];
 	scanLimit = [[config objectForKey:@"scanLimit"] unsignedIntegerValue] ?: 65536;
 
 	NSMutableDictionary *ruleTitles = [NSMutableDictionary dictionary];
@@ -380,6 +383,7 @@ static NSSet *WordsInList(NSData *data)
 
 -(void) dealloc
 {
+	[policySignature release];
 	[rules release];
 	[standaloneAllow release];
 	[standalone release];

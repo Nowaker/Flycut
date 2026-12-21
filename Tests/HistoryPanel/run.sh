@@ -11,7 +11,7 @@ for test in history-panel-font history-panel-settings; do
 		-framework Cocoa -framework Security -lsqlite3 -o "$build/$test" \
 		"Tests/HistoryPanel/$test.m" UI/HistoryPanel.m FlycutEngine/FlycutClipping.m \
 		FlycutEngine/FlycutCredentialClassifier.m FlycutEngine/FlycutCredentialDetector.m \
-		FlycutEngine/FlycutSyncCrypto.m FlycutEngine/FlycutHistoryDB.m
+		FlycutEngine/FlycutSyncCrypto.m FlycutEngine/FlycutHistoryDB.m FlycutEngine/FlycutBlobStore.m
 	xattr -dr com.apple.quarantine "$build/$test"
 	"$build/$test"
 done

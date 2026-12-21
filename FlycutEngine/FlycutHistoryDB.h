@@ -35,7 +35,8 @@ typedef struct {
 -(int64_t) latestSyncChangeInList:(FlycutHistoryList)list;
 -(void) beginTransaction;
 -(void) commitTransaction;
--(void) setMetaValue:(NSString *)value forKey:(NSString *)key;
+-(BOOL) setMetaValue:(NSString *)value forKey:(NSString *)key;
+-(BOOL) readMetaValue:(NSString **)value forKey:(NSString *)key;
 
 // Content id -> {"cls": "credential" or "plain", "at", "m"}: the newest classification of each text.
 -(NSDictionary *) credentialClasses;

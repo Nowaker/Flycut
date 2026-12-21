@@ -43,6 +43,7 @@
 #import "FlycutBlobStore.h"
 
 @class FlycutCredentialClassifier;
+typedef void (^FlycutOwnLogCompletion)(NSData *log, NSNumber *fileNumber, BOOL (^isCurrent)(void));
 
 @interface FlycutFolderSync : NSObject <FlycutStorePersistence>
 
@@ -59,6 +60,10 @@
 
 // Reads new events from other machines now instead of at the next check.
 -(void) poll;
+-(void) prepareOwnLogForUpload:(FlycutOwnLogCompletion)completion;
+@property (nonatomic, readonly) BOOL needsInitialExport;
+@property (nonatomic, readonly) BOOL ready;
+@property (nonatomic, copy) NSString *sealingRevision;
 
 @property (nonatomic, readonly) NSString *folder;
 @property (nonatomic, readonly) NSString *machineId;

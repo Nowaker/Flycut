@@ -335,26 +335,38 @@ static NSArray *ItemsFromJSON(NSString *json)
 
 -(NSString *) metaValueForKey:(NSString *)key
 {
-	sqlite3_stmt *statement = NULL;
 	NSString *value = nil;
-	if ( [self prepare:"SELECT value FROM meta WHERE key = ?" into:&statement] ) {
-		bindString(statement, 1, key);
-		if ( sqlite3_step(statement) == SQLITE_ROW )
-			value = columnString(statement, 0);
-	}
-	sqlite3_finalize(statement);
+	[self readMetaValue:&value forKey:key];
 	return value;
 }
 
--(void) setMetaValue:(NSString *)value forKey:(NSString *)key
+-(BOOL) readMetaValue:(NSString **)value forKey:(NSString *)key
 {
 	sqlite3_stmt *statement = NULL;
+	*value = nil;
+	BOOL read = NO;
+	if ( [self prepare:"SELECT value FROM meta WHERE key = ?" into:&statement] ) {
+		bindString(statement, 1, key);
+		int result = sqlite3_step(statement);
+		if ( result == SQLITE_ROW )
+			*value = columnString(statement, 0);
+		read = result == SQLITE_ROW || result == SQLITE_DONE;
+	}
+	return sqlite3_finalize(statement) == SQLITE_OK && read;
+}
+
+-(BOOL) setMetaValue:(NSString *)value forKey:(NSString *)key
+{
+	sqlite3_stmt *statement = NULL;
+	BOOL written = NO;
 	if ( [self prepare:"INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" into:&statement] ) {
 		bindString(statement, 1, key);
 		bindString(statement, 2, value);
-		[self step:statement];
+		written = sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(db) == 1;
+		if ( !written )
+			NSLog(@"Flycut: history metadata write failed: %s", sqlite3_errmsg(db));
 	}
-	sqlite3_finalize(statement);
+	return sqlite3_finalize(statement) == SQLITE_OK && written;
 }
 
 #pragma mark Credential classes and purges

@@ -7,7 +7,7 @@ trap 'rm -f "$scratch/classify"; rmdir "$scratch"' EXIT
 
 xcrun clang -fno-objc-arc -mmacosx-version-min=10.13 -I FlycutEngine -framework Foundation \
     TextRecognition/FlycutOCRClassification.m FlycutEngine/FlycutCredentialDetector.m \
-    FlycutEngine/FlycutClipping.m -o "$scratch/classify"
+    FlycutEngine/FlycutClipping.m FlycutEngine/FlycutBlobStore.m -o "$scratch/classify"
 xattr -dr com.apple.quarantine "$scratch/classify"
 rules="$PWD/FlycutEngine/credential-rules.json"
 words="$PWD/FlycutEngine/credential-words.txt"

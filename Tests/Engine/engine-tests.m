@@ -10,8 +10,11 @@
 #import "FlycutCredentialClassifier.h"
 #import "FlycutRelatedChoices.h"
 #import "FlycutFolderSync.h"
+#import "FlycutServerMirror.h"
 #import "FlycutHistoryDB.h"
 #import "FlycutStore.h"
+#include <sqlite3.h>
+#include <unistd.h>
 
 static int failures = 0, checks = 0;
 #define CHECK(cond, ...) do { checks++; if ( !(cond) ) { failures++; printf("FAIL "); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -298,6 +301,341 @@ static void ClassPrecedence(void)
 }
 @end
 
+static BOOL AwaitFlag(BOOL (^done)(void))
+{
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+	while ( !done() && [deadline timeIntervalSinceNow] > 0 )
+		[[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:deadline];
+	return done();
+}
+
+static BOOL PrepareLog(FlycutFolderSync *sync)
+{
+	__block BOOL done = NO, ready = NO;
+	[sync prepareOwnLogForUpload:^(NSData *log, NSNumber *fileNumber, BOOL (^isCurrent)(void)) {
+		ready = log && fileNumber && isCurrent && isCurrent();
+		done = YES;
+	}];
+	BOOL delivered = AwaitFlag(^BOOL { return done; });
+	CHECK(delivered, "own-log preparation completed");
+	return delivered && ready;
+}
+
+@interface RewriteDetector : FlycutCredentialDetector
+@property (atomic) NSUInteger scans;
+@property (atomic) BOOL scannedOnMain;
+@end
+
+@implementation RewriteDetector
+-(NSString *) credentialRuleInText:(NSString *)text
+{
+	if ( [text hasPrefix:@"synthetic rewrite candidate"] ) {
+		self.scans++;
+		self.scannedOnMain |= [NSThread isMainThread];
+	}
+	return [super credentialRuleInText:text];
+}
+@end
+
+static void PersistedRewriteCheckpoint(void)
+{
+	SECTION("own-log maintenance: off-main, persistent checkpoint, invalidation and stop");
+	NSString *folder = ScratchPath(@"checkpoint");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "checkpoint folder exists");
+	NSString *path = [folder stringByAppendingPathComponent:@"checkpoint-mac.jsonl"];
+	NSString *first = @"{\"v\":1,\"op\":\"put\",\"list\":0,\"id\":\"synthetic-id\",\"at\":100,\"contents\":\"synthetic rewrite candidate A\"}\n";
+	CHECK([first writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil], "seeded an existing log");
+	NSData *rules = [NSData dataWithContentsOfFile:[engineDirectory stringByAppendingPathComponent:@"credential-rules.json"]];
+	RewriteDetector *detector = [[[RewriteDetector alloc] initWithRulesData:rules] autorelease];
+	for ( NSUInteger launch = 0; launch < 4; launch++ ) {
+		@autoreleasepool {
+			FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:@"synthetic-checkpoint-fixture"] autorelease];
+			TestMachine *machine = [[[TestMachine alloc] initNamed:@"checkpoint-mac" folder:folder crypto:crypto] autorelease];
+			FlycutCredentialClassifier *classifier = [[[FlycutCredentialClassifier alloc] initWithDetector:detector] autorelease];
+			[classifier setContentKey:crypto];
+			[classifier setHistoryDB:machine.db];
+			[machine.sync setClassifier:classifier];
+			[machine.sync setSealingRevision:@"fixture-key-1"];
+			if ( launch == 2 ) {
+				NSDate *mtime = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileModificationDate];
+				NSFileHandle *file = [NSFileHandle fileHandleForUpdatingAtPath:path];
+				[file seekToFileOffset:[first rangeOfString:@"candidate A"].location + [@"candidate " length]];
+				[file writeData:[@"B" dataUsingEncoding:NSUTF8StringEncoding]];
+				[file closeFile];
+				CHECK([[NSFileManager defaultManager] setAttributes:@{NSFileModificationDate: mtime} ofItemAtPath:path error:nil], "restored external edit mtime");
+			}
+			if ( launch == 3 )
+				[classifier applyClass:FlycutCredentialClassCredential toContentId:[classifier contentIdOfText:@"synthetic rewrite candidate B"] at:200 machine:@"peer"];
+			NSUInteger before = detector.scans;
+			CHECK([machine.sync start], "startup accepted");
+			CHECK(PrepareLog(machine.sync), "current startup supplies an upload snapshot");
+			if ( launch <= 2 ) {
+				CHECK(detector.scans - before == (launch == 1 ? 0 : 1), "only unchanged reopen skips the classifier scan");
+				CHECK(!detector.scannedOnMain, "own-log classification ran off-main");
+			}
+			if ( launch == 3 ) {
+				NSDictionary *put = [machine ownPutOf:@"synthetic-id"];
+				CHECK([put objectForKey:@"enc"] && ![put objectForKey:@"contents"], "policy-only change seals the existing line before upload");
+			}
+			[machine.sync stop];
+		}
+	}
+	@autoreleasepool {
+		NSString *otherFolder = ScratchPath(@"interrupted-rewrite");
+		CHECK([[NSFileManager defaultManager] createDirectoryAtPath:otherFolder withIntermediateDirectories:YES attributes:nil error:nil], "interruption folder exists");
+		NSString *path = [otherFolder stringByAppendingPathComponent:@"interrupted-mac.jsonl"];
+		CHECK([first writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil], "seeded the interrupted lifetime's log");
+		FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:@"test-only-interrupted-rewrite"] autorelease];
+		TestMachine *machine = [[[TestMachine alloc] initNamed:@"interrupted-mac" folder:otherFolder crypto:crypto] autorelease];
+		[machine.classifier applyClass:FlycutCredentialClassCredential toContentId:[machine.classifier contentIdOfText:@"synthetic rewrite candidate A"] at:200 machine:@"peer"];
+		CHECK([machine.sync start], "startup begins before an external replacement");
+		__block BOOL stopped = NO;
+		[machine.sync prepareOwnLogForUpload:^(NSData *log, NSNumber *fileNumber, BOOL (^isCurrent)(void)) {
+			stopped = !log && !isCurrent;
+		}];
+		[machine.sync stop];
+		CHECK(stopped, "stop denies the pending upload without waiting for the worker");
+		CHECK([machine.sync start], "new lifetime starts after stop");
+		__block BOOL done = NO, rejected = NO;
+		[machine.sync prepareOwnLogForUpload:^(NSData *log, NSNumber *fileNumber, BOOL (^isCurrent)(void)) {
+			rejected = !log && !isCurrent;
+			done = YES;
+		}];
+		CHECK([first writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil], "externally replaced the captured file before its commit");
+		CHECK(AwaitFlag(^BOOL { return done; }) && rejected, "stale scan cannot authorize upload");
+		CHECK([[NSData dataWithContentsOfFile:path] isEqual:[first dataUsingEncoding:NSUTF8StringEncoding]], "the external replacement survives");
+		CHECK(PrepareLog(machine.sync), "the replaced file can be validated by the next round");
+		NSString *torn = [first substringToIndex:[first length] - 1];
+		CHECK([torn writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil], "seeded an interrupted final line");
+		CHECK(!PrepareLog(machine.sync), "an interrupted final line does not authorize upload");
+		CHECK([first writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil], "repaired fixture log externally");
+		CHECK(PrepareLog(machine.sync), "a failed scrub retries once its input is valid");
+		[machine.sync stop];
+	}
+}
+
+@interface NoNetworkMirror : FlycutServerMirror
+@property (atomic, retain) NSData *uploaded;
+@end
+
+@implementation NoNetworkMirror
+-(NSData *) request:(NSString *)method path:(NSString *)path query:(NSString *)query body:(NSData *)body
+			headers:(NSDictionary *)headers response:(NSHTTPURLResponse **)responseOut error:(NSString **)errorOut
+{
+	BOOL listing = [method isEqual:@"GET"] && [path isEqual:@"/v1/logs"];
+	BOOL put = [method isEqual:@"PUT"] && [path isEqual:@"/v1/logs/checkpoint-mac"];
+	if ( put )
+		self.uploaded = body;
+	*responseOut = [[[NSHTTPURLResponse alloc] initWithURL:[self serverURL] statusCode:listing ? 200 : put ? 204 : 500
+		HTTPVersion:@"HTTP/1.1" headerFields:@{}] autorelease];
+	return listing ? [@"[]" dataUsingEncoding:NSUTF8StringEncoding] : [NSData data];
+}
+-(void) dealloc
+{
+	[_uploaded release];
+	[super dealloc];
+}
+@end
+
+static void MirrorWaitsForApprovedSnapshot(void)
+{
+	SECTION("mirror: every successful download phase requires an upload permit");
+	NoNetworkMirror *mirror = [[[NoNetworkMirror alloc] initWithServerURL:[NSURL URLWithString:@"https://unused.invalid"]
+		token:@"synthetic" localFolder:ScratchPath(@"mirror") machineId:@"checkpoint-mac"] autorelease];
+	__block FlycutOwnLogCompletion permit = nil;
+	[mirror setBeforeUpload:^(FlycutOwnLogCompletion completion) { permit = [completion copy]; }];
+	__block BOOL done = NO;
+	[mirror syncWithCompletion:^(BOOL downloaded) { done = YES; }];
+	CHECK(AwaitFlag(^BOOL { return permit != nil || done; }) && permit && !done && !mirror.uploaded, "a no-change round waits for approval");
+	if ( permit ) {
+		permit(nil, nil, nil);
+		[permit release];
+		permit = nil;
+	}
+	CHECK(done && !mirror.uploaded, "a failed scrub does not upload");
+	done = NO;
+	[mirror syncWithCompletion:^(BOOL downloaded) { done = YES; }];
+	CHECK(AwaitFlag(^BOOL { return permit != nil || done; }) && permit && !done, "the next round waits again");
+	NSData *expected = [@"{\"v\":1,\"op\":\"clear\"}\n" dataUsingEncoding:NSUTF8StringEncoding];
+	if ( permit ) {
+		permit(expected, @123, ^BOOL { return YES; });
+		[permit release];
+		permit = nil;
+	}
+	CHECK(AwaitFlag(^BOOL { return done; }) && [mirror.uploaded isEqual:expected], "uploads the approved bytes, not a new file read");
+	[mirror stop];
+}
+
+static void FirstExportAppliesPeerDeletions(void)
+{
+	SECTION("first export: peer deletions precede local history export");
+	NSString *folder = ScratchPath(@"bootstrap");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "bootstrap folder exists");
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"bootstrap-mac" folder:folder crypto:nil] autorelease];
+	NSString *deleted = [[machine copyText:@"synthetic deleted prior history"] clipId];
+	NSString *kept = [[machine copyText:@"synthetic copy while starting"] clipId];
+	NSData *remote = [[NSString stringWithFormat:@"{\"v\":1,\"op\":\"del\",\"list\":0,\"id\":\"%@\",\"at\":100,\"m\":\"peer\"}\n", deleted] dataUsingEncoding:NSUTF8StringEncoding];
+	NSString *placeholder = [folder stringByAppendingPathComponent:@".peer.jsonl.icloud"];
+	CHECK([[NSData data] writeToFile:placeholder atomically:YES], "peer history is still a placeholder");
+	CHECK([machine.sync start] && !PrepareLog(machine.sync) && [machine.sync needsInitialExport], "an unresolved peer blocks bootstrap export");
+	CHECK([remote writeToFile:[folder stringByAppendingPathComponent:@"peer.jsonl"] atomically:YES], "seeded a peer deletion");
+	CHECK([[NSFileManager defaultManager] removeItemAtPath:placeholder error:nil], "peer placeholder resolved");
+	[machine.sync stop];
+	CHECK([machine.sync start] && PrepareLog(machine.sync), "first export completes after polling the peer");
+	CHECK(![machine has:deleted] && ![machine ownPutOf:deleted] && [machine ownLinesOf:@"put" id:kept] == 1,
+		"the deletion stands and the local copy is exported once");
+	NSArray *rows = [machine.db clippingsInList:FlycutHistoryListClippings withDisplayLength:40];
+	CHECK([rows count] == 1 && [[(FlycutClipping *)[rows firstObject] clipId] isEqual:kept], "SQLite agrees with the store after bootstrap");
+	[machine.sync stop];
+}
+
+static void FailedAppendBlocksUpload(void)
+{
+	SECTION("own-log write failure survives log repair and sync restart");
+	NSString *folder = ScratchPath(@"failed-append");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "append fixture folder exists");
+	NSString *path = [folder stringByAppendingPathComponent:@"failed-append.jsonl"];
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"failed-append" folder:folder crypto:nil] autorelease];
+	CHECK([machine.sync start] && PrepareLog(machine.sync), "initial history is ready");
+	CHECK([[NSFileManager defaultManager] removeItemAtPath:path error:nil] &&
+		[[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:nil], "own path refuses append");
+	[machine copyText:@"synthetic unlogged put"];
+	CHECK([[NSFileManager defaultManager] removeItemAtPath:path error:nil] && [[NSData data] writeToFile:path atomically:YES], "restored an apparently valid log");
+	CHECK(!PrepareLog(machine.sync), "a repaired path does not prove a failed put was logged");
+	[machine.sync stop];
+	TestMachine *reopened = [[[TestMachine alloc] initNamed:@"failed-append" folder:folder crypto:nil] autorelease];
+	CHECK([reopened.sync start] && !PrepareLog(reopened.sync), "a fresh sync instance still refuses to upload the incomplete history");
+	[reopened.sync stop];
+}
+
+static void IncompletePollRevokesPermit(void)
+{
+	SECTION("a newer incomplete peer poll revokes a validated upload permit");
+	NSString *folder = ScratchPath(@"permit-poll");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "permit fixture folder exists");
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"permit-poll" folder:folder crypto:nil] autorelease];
+	CHECK([machine.sync start], "permit fixture started");
+	__block BOOL done = NO;
+	__block BOOL (^permit)(void) = nil;
+	[machine.sync prepareOwnLogForUpload:^(NSData *log, NSNumber *fileNumber, BOOL (^isCurrent)(void)) {
+		permit = [isCurrent copy];
+		done = YES;
+	}];
+	CHECK(AwaitFlag(^BOOL { return done; }) && permit && permit(), "initial permit is current");
+	CHECK([@"{" writeToFile:[folder stringByAppendingPathComponent:@"peer.jsonl"] atomically:YES encoding:NSUTF8StringEncoding error:nil], "peer append is incomplete");
+	[machine.sync poll];
+	CHECK(permit && !permit(), "an incomplete peer poll invalidates an issued permit");
+	[permit release];
+	[machine.sync stop];
+}
+
+@interface UnencodableClipping : FlycutClipping
+@end
+
+@implementation UnencodableClipping
+-(NSString *) appLocalizedName { return (id)[NSDate date]; }
+@end
+
+static void BootstrapRejectsUnencodableHistory(void)
+{
+	SECTION("first export leaves history pending if any put cannot be encoded");
+	NSString *folder = ScratchPath(@"encode-bootstrap");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "encoding fixture folder exists");
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"encode-bootstrap" folder:folder crypto:nil] autorelease];
+	UnencodableClipping *bad = [[[UnencodableClipping alloc] initWithContents:@"synthetic bootstrap encoding failure"
+		withType:@"public.utf8-plain-text" withDisplayLength:40 withAppLocalizedName:nil withAppBundleURL:nil withTimestamp:1] autorelease];
+	[bad setClipId:@"bad-bootstrap-put"];
+	[machine.history loadPersistedClippings:@[bad]];
+	[machine copyText:@"synthetic bootstrap valid put"];
+	NSString *path = [folder stringByAppendingPathComponent:@"encode-bootstrap.jsonl"];
+	CHECK([machine.sync start] && !PrepareLog(machine.sync) && [machine.sync needsInitialExport], "failed encoding does not complete bootstrap");
+	CHECK(![[NSFileManager defaultManager] fileExistsAtPath:path], "no partial bootstrap export was published");
+	[machine.sync stop];
+}
+
+static BOOL shortNextAppend;
+
+ssize_t FlycutEngineTestAppend(int fd, const void *bytes, size_t count)
+{
+	if ( shortNextAppend ) {
+		shortNextAppend = NO;
+		const char *newline = memchr(bytes, '\n', count);
+		if ( newline )
+			count = (size_t)(newline - (const char *)bytes + 1);
+	}
+	return write(fd, bytes, count);
+}
+
+static void CompleteLinesFromShortWriteCannotUpload(void)
+{
+	SECTION("a short append ending on a complete line is still blocked");
+	NSString *folder = ScratchPath(@"short-append");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "short-write fixture folder exists");
+	NSString *path = [folder stringByAppendingPathComponent:@"short-append.jsonl"];
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"short-append" folder:folder crypto:nil] autorelease];
+	CHECK([machine.sync start] && PrepareLog(machine.sync), "short-write fixture is ready");
+	NSString *a = [[machine copyText:@"synthetic first short-write removal"] clipId];
+	NSString *b = [[machine copyText:@"synthetic other short-write removal"] clipId];
+	shortNextAppend = YES;
+	[machine.history removeClippingsWithIds:[NSSet setWithObjects:a, b, nil]];
+	NSData *log = [NSData dataWithContentsOfFile:path];
+	CHECK(!shortNextAppend && [machine ownLinesOf:@"del" id:nil] == 1 && [log length] > 0
+		&& ((const char *)[log bytes])[[log length] - 1] == '\n', "fault injection wrote one entire line of a two-line append");
+	CHECK(!PrepareLog(machine.sync), "valid JSONL prefix does not clear a failed append");
+	[machine.sync stop];
+}
+
+static void PurgeKeepsCleanupUntilItCanFinish(void)
+{
+	SECTION("purge requires a durable cleanup record and retains it on unlink failure");
+	NSString *folder = ScratchPath(@"cleanup-gate");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "cleanup fixture folder exists");
+	NSString *path = [folder stringByAppendingPathComponent:@"cleanup-gate.jsonl"];
+	NSString *cleanupKey = [@"sync-own-log-cleanup:" stringByAppendingString:path];
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"cleanup-gate" folder:folder crypto:nil] autorelease];
+	NSString *address = [FlycutBlobStore addressOfData:[@"synthetic purge blob" dataUsingEncoding:NSUTF8StringEncoding]];
+	NSString *blob = [[FlycutFolderSync blobDirectoryForMachine:@"cleanup-gate" inFolder:folder] stringByAppendingPathComponent:address];
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:blob withIntermediateDirectories:YES attributes:nil error:nil], "a directory at the blob address forces unlink to fail");
+	NSString *put = [NSString stringWithFormat:@"{\"v\":1,\"op\":\"put\",\"list\":0,\"id\":\"dead\",\"at\":1,\"contents\":\"synthetic purge text\",\"items\":[[{\"b\":\"%@\"}]]}\n", address];
+	CHECK([machine.sync start] && PrepareLog(machine.sync) && [put writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil], "seeded own log with a purge target");
+	sqlite3 *db = NULL;
+	NSString *dbPath = ScratchPath(@"cleanup-gate.sqlite");
+	CHECK(sqlite3_open([dbPath fileSystemRepresentation], &db) == SQLITE_OK, "opened synthetic database for fault injection");
+	CHECK(sqlite3_exec(db, "CREATE TRIGGER reject_cleanup BEFORE INSERT ON meta WHEN new.key LIKE 'sync-own-log-cleanup:%' BEGIN SELECT RAISE(ABORT, 'synthetic cleanup failure'); END", NULL, NULL, NULL) == SQLITE_OK, "SQLite rejects cleanup writes only");
+	[machine.sync purgeEntries:@[@{@"list": @0, @"id": @"dead"}]];
+	CHECK(!PrepareLog(machine.sync) && [machine ownPutOf:@"dead"], "no replacement or permit if cleanup record cannot be stored");
+	CHECK(sqlite3_exec(db, "DROP TRIGGER reject_cleanup", NULL, NULL, NULL) == SQLITE_OK && sqlite3_close(db) == SQLITE_OK, "restored metadata writes");
+	CHECK(!PrepareLog(machine.sync) && ![machine ownPutOf:@"dead"], "replacement committed but unlink failure denies upload");
+	CHECK([[machine.db metaValueForKey:cleanupKey] containsString:address], "failed unlink retains its durable cleanup record");
+	CHECK([[NSFileManager defaultManager] removeItemAtPath:blob error:nil], "fixed synthetic unlink obstruction");
+	CHECK(PrepareLog(machine.sync) && [[machine.db metaValueForKey:cleanupKey] isEqual:@"[]"], "retry completes cleanup before allowing upload");
+	[machine.sync stop];
+}
+
+static void RuntimeAppendDoesNotMaskLaunchCompaction(void)
+{
+	SECTION("a runtime append checkpoint cannot stand in for startup compaction");
+	NSString *folder = ScratchPath(@"startup-compaction");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "compaction fixture folder exists");
+	NSString *clipID = nil;
+	@autoreleasepool {
+		TestMachine *machine = [[[TestMachine alloc] initNamed:@"startup-compaction" folder:folder crypto:nil] autorelease];
+		[machine.sync setCompactionThreshold:4];
+		CHECK([machine.sync start] && PrepareLog(machine.sync), "initial launch checked compaction below threshold");
+		FlycutClipping *clip = [machine copyText:@"synthetic repeated compaction put"];
+		clipID = [[clip clipId] copy];
+		for (NSUInteger i = 0; i < 6; i++)
+			[machine.sync store:machine.history didSaveClipping:clip];
+		CHECK(PrepareLog(machine.sync) && [machine ownLinesOf:@"put" id:clipID] == 7, "runtime round validated the appends without compacting");
+		[machine.sync stop];
+	}
+	TestMachine *reopened = [[[TestMachine alloc] initNamed:@"startup-compaction" folder:folder crypto:nil] autorelease];
+	[reopened.sync setCompactionThreshold:4];
+	CHECK([reopened.sync start] && PrepareLog(reopened.sync) && [reopened ownLinesOf:@"put" id:clipID] == 1, "next launch still compacts the threshold-crossing log");
+	[reopened.sync stop];
+	[clipID release];
+}
+
 static void SyncClassesAndPurges(void)
 {
 	SECTION("folder sync: classes, purges, tombstones, own-log scrub");
@@ -308,6 +646,7 @@ static void SyncClassesAndPurges(void)
 	TestMachine *a = [[[TestMachine alloc] initNamed:@"mac-a" folder:folder crypto:crypto] autorelease];
 	TestMachine *b = [[[TestMachine alloc] initNamed:@"mac-b" folder:folder crypto:crypto] autorelease];
 	CHECK([a.sync start] && [b.sync start], "both machines start");
+	CHECK(PrepareLog(a.sync) && PrepareLog(b.sync), "both machines finish startup");
 
 	NSString *plainText = @"a note copied on mac-a for the purge test", *secretText = @"Jk7Rw2Xn5Bq9Lt";
 	FlycutClipping *note = [a copyText:plainText];
@@ -320,19 +659,19 @@ static void SyncClassesAndPurges(void)
 	CHECK([secretPut objectForKey:@"enc"] && ![secretPut objectForKey:@"contents"], "a credential is sealed");
 	CHECK([[secretPut objectForKey:@"cid"] isEqualToString:[crypto contentIdOfText:secretText]], "a sealed put carries the cid too");
 
-	[b.sync poll];
+	CHECK(PrepareLog(b.sync), "mac-b applies mac-a's puts before its upload");
 	CHECK([b has:noteId] && [b has:secretId] && [b has:otherId], "mac-b has mac-a's clippings");
 
 	// Classes: mac-b says the note is a credential; mac-a seals its own line of it.
 	[b.sync classifyContentIds:@[[crypto contentIdOfText:plainText]] as:FlycutCredentialClassCredential];
 	CHECK([b ownLinesOf:@"class" id:nil] == 1, "mac-b wrote a class event");
 	CHECK([b.classifier isCredentialText:plainText], "mac-b counts it a credential");
-	[a.sync poll];
+	CHECK(PrepareLog(a.sync), "mac-a applies the credential class before its upload");
 	CHECK([a.classifier isCredentialText:plainText], "mac-a took the class");
 	CHECK([[a ownPutOf:noteId] objectForKey:@"enc"] && ![[a ownPutOf:noteId] objectForKey:@"contents"], "mac-a sealed its own line of the text");
 	// And back: plain opens it again, and the secret marked plain is opened too.
 	[b.sync classifyContentIds:@[[crypto contentIdOfText:plainText], [crypto contentIdOfText:secretText]] as:FlycutCredentialClassPlain];
-	[a.sync poll];
+	CHECK(PrepareLog(a.sync), "mac-a applies plain classes before its upload");
 	CHECK([[[a ownPutOf:noteId] objectForKey:@"contents"] isEqualToString:plainText], "mac-a opened its line again");
 	CHECK([[[a ownPutOf:secretId] objectForKey:@"contents"] isEqualToString:secretText], "a rules credential classified plain is opened");
 	CHECK(![a.classifier isCredentialText:secretText], "and no longer counts");
@@ -342,7 +681,7 @@ static void SyncClassesAndPurges(void)
 	CHECK(![b has:noteId], "purged on mac-b");
 	CHECK([b ownLinesOf:@"purge" id:noteId] == 1, "mac-b wrote a purge");
 	CHECK([b.purgedTexts containsObject:plainText], "mac-b was told the purged text");
-	[a.sync poll];
+	CHECK(PrepareLog(a.sync), "mac-a completes the remote purge before its upload");
 	CHECK(![a has:noteId], "purged on mac-a");
 	CHECK([a ownLinesOf:@"put" id:noteId] == 0, "mac-a's own put lines of it are gone");
 	CHECK([a.purgedTexts containsObject:plainText], "mac-a was told the purged text");
@@ -361,6 +700,7 @@ static void SyncClassesAndPurges(void)
 
 	// A user delete of the machine's own clipping: its own put lines go at once.
 	[a.history purgeClippingsWithIds:[NSSet setWithObject:otherId]];
+	CHECK(PrepareLog(a.sync), "mac-a completes the local purge before its upload");
 	CHECK([a ownLinesOf:@"put" id:otherId] == 0 && [a ownLinesOf:@"purge" id:otherId] == 1, "a delete writes a purge and scrubs the own log");
 	[b.sync poll];
 	CHECK(![b has:otherId], "mac-b drops it");
@@ -377,6 +717,7 @@ static void SyncClassesAndPurges(void)
 	TestMachine *again = [[[TestMachine alloc] initNamed:@"mac-a" folder:folder crypto:crypto] autorelease];
 	[again.sync setCompactionThreshold:10];
 	CHECK([again.sync start], "mac-a starts again");
+	CHECK(PrepareLog(again.sync), "mac-a finishes startup compaction");
 	CHECK([again ownLinesOf:@"put" id:[busy clipId]] == 1, "compaction keeps one put");
 	CHECK([again ownLinesOf:@"purge" id:otherId] == 1 && [again ownLinesOf:@"purge" id:@"no-such-clipping"] == 1, "compaction keeps purges");
 	CHECK([again ownLinesOf:@"put" id:otherId] == 0, "and the purged clipping stays gone");
@@ -488,6 +829,15 @@ int main(int argc, const char *argv[])
 		[[NSFileManager defaultManager] createDirectoryAtPath:scratch withIntermediateDirectories:YES attributes:nil error:nil];
 		ClassPrecedence();
 		SyncClassesAndPurges();
+		PersistedRewriteCheckpoint();
+		MirrorWaitsForApprovedSnapshot();
+		FirstExportAppliesPeerDeletions();
+		FailedAppendBlocksUpload();
+		IncompletePollRevokesPermit();
+		BootstrapRejectsUnencodableHistory();
+		CompleteLinesFromShortWriteCannotUpload();
+		PurgeKeepsCleanupUntilItCanFinish();
+		RuntimeAppendDoesNotMaskLaunchCompaction();
 		UpdatedClippingPersistence();
 		DialogModel();
 		[[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];

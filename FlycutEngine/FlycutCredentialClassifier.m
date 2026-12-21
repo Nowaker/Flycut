@@ -82,6 +82,28 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 	generation++;
 }
 
+-(FlycutCredentialClassifier *) detachedSnapshot
+{
+	FlycutCredentialClassifier *snapshot = [[[FlycutCredentialClassifier alloc] initWithDetector:detector] autorelease];
+	[snapshot setContentKey:contentKey];
+	[snapshot->classes setDictionary:classes];
+	[snapshot->remembered setDictionary:remembered];
+	return snapshot;
+}
+
+-(NSDictionary *) rewritePolicy
+{
+	return @{@"rules": [detector policySignature] ?: @"none", @"classes": [[classes copy] autorelease],
+			 @"remembered": [[remembered copy] autorelease]};
+}
+
+-(void) mergeRememberedRulesFrom:(FlycutCredentialClassifier *)snapshot
+{
+	for ( NSString *cid in snapshot->remembered )
+		if ( ![remembered objectForKey:cid] )
+			[self remember:[snapshot->remembered objectForKey:cid] forContentId:cid];
+}
+
 -(NSString *) contentIdOfText:(NSString *)text
 {
 	return [contentKey ?: localKey contentIdOfText:text];
@@ -120,6 +142,7 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 {
 	[remembered setObject:rule forKey:cid];
 	[historyDB rememberCredentialRule:rule forContentId:cid];
+	generation++;
 }
 
 -(BOOL) isCredentialText:(NSString *)text
@@ -179,7 +202,6 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 	if ( !cid || [remembered objectForKey:cid] )
 		return;
 	[self remember:[detector credentialRuleInText:text] ?: kSealedRule forContentId:cid];
-	generation++;
 }
 
 -(void) dealloc
