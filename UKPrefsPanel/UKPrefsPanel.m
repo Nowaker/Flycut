@@ -167,7 +167,7 @@ Tab identifier  -	Image file name and toolbar item identifier.
 	// Set up window title:
 	FlycutLogStartupStage("preferences.toolbar.selection.begin");
 	currPage = [tabView selectedTabViewItem];
-	if( currPage == nil )
+	if( currPage == nil && itemCount > 0 )
 		currPage = [tabView tabViewItemAtIndex:0];
 //	[[tabView window] setTitle: [baseWindowName stringByAppendingString: [currPage label]]];
 	
@@ -176,14 +176,6 @@ Tab identifier  -	Image file name and toolbar item identifier.
 		[toolbar setSelectedItemIdentifier: [currPage identifier]];
 #endif
 	FlycutLogStartupStage("preferences.toolbar.selection.complete");
-
-	// Jam in a flexible space to seperate out our acknowledgements tab
-	// sbc
-	FlycutLogStartupStage("preferences.toolbar.flexible-space.begin");
-	int foo = [[toolbar items] count] - 1;
-	[toolbar insertItemWithItemIdentifier:NSToolbarFlexibleSpaceItemIdentifier atIndex:foo];
-	FlycutLogStartupStage("preferences.toolbar.flexible-space.complete");
-
 }
 
 
@@ -321,23 +313,21 @@ a click.
 toolbarDefaultItemIdentifiers:
 Return the identifiers for all toolbar items that will be shown by
 default.
-This is simply a list of all tab view items in order.
+Keep the tabs in order, with a flexible space before Acknowledgements.
 -------------------------------------------------------------------------- */
 
 -(NSArray*) toolbarDefaultItemIdentifiers: (NSToolbar *) toolbar
 {
-	int	itemCount = [tabView numberOfTabViewItems];
-    int x;
-	NSTabViewItem* theItem;
-    NSMutableArray*	defaultItems = [NSMutableArray array];
-	
-	for( x = 0; x < itemCount; x++ )
+	FlycutLogStartupStage("preferences.toolbar.default-items.begin");
+	NSMutableArray *defaultItems = [NSMutableArray array];
+	for ( NSTabViewItem *item in [tabView tabViewItems] )
 	{
-		theItem = [tabView tabViewItemAtIndex:x];
-		
-		[defaultItems addObject: [theItem identifier]];
+		NSString *identifier = [item identifier];
+		if ( [identifier isEqualToString:@"com.generalarcade.flycut.32.png"] )
+			[defaultItems addObject:NSToolbarFlexibleSpaceItemIdentifier];
+		[defaultItems addObject:identifier];
 	}
-	
+	FlycutLogStartupStage("preferences.toolbar.default-items.complete");
 	return defaultItems;
 }
 
