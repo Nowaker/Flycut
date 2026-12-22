@@ -29,7 +29,7 @@ static double ShannonEntropy(NSString *text)
 }
 
 @implementation FlycutCredentialDetector {
-	NSArray *rules;	// {id, regex, keywords, secretGroup, entropy, allowSecret, requireSecret, visible}
+	NSArray *rules;	// {id, regex, keywords, secretGroup, entropy, allowSecret, requireSecret, visible, switch}
 	NSDictionary *ruleWithId;
 	NSArray *standaloneAllow;
 	NSDictionary *standalone;
@@ -154,7 +154,7 @@ static NSSet *WordsInList(NSData *data)
 		NSMutableDictionary *compiledRule = [NSMutableDictionary dictionaryWithDictionary:@{@"id": [rule objectForKey:@"id"], @"regex": regex,
 							  @"keywords": keywordIndexes, @"secretGroup": [rule objectForKey:@"secretGroup"] ?: @0,
 							  @"entropy": [rule objectForKey:@"entropy"] ?: @0, @"allowSecret": allowSecret,
-							  @"requireSecret": requireSecret, @"visible": visible}];
+							  @"requireSecret": requireSecret, @"visible": visible, @"switch": [rule objectForKey:@"switch"] ?: @""}];
 		[rulesById setObject:compiledRule forKey:[rule objectForKey:@"id"]];
 		if ( [[rule objectForKey:@"id"] isEqual:@"generic-api-key"]
 			&& [[rule objectForKey:@"regex"] isEqualToString:kGenericAPIKeyPattern] )
@@ -481,10 +481,10 @@ static NSRange SecretRange(NSTextCheckingResult *match, NSUInteger secretGroup)
 
 -(NSString *) credentialRuleInText:(NSString *)text
 {
-	return [self credentialRuleInText:text minimumRandomLength:[self minimumRandomLength]];
+	return [self credentialRuleInText:text minimumRandomLength:[self minimumRandomLength] signInLinks:YES];
 }
 
--(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum
+-(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum signInLinks:(BOOL)signInLinks
 {
 	text = [self scannedText:text];
 	if ( [text length] == 0 )
@@ -493,7 +493,8 @@ static NSRange SecretRange(NSTextCheckingResult *match, NSUInteger secretGroup)
 	[self markKeywordsIn:[text lowercaseString] present:present];
 	NSString *found = nil;
 	for ( NSDictionary *rule in rules )
-		if ( [self rule:rule matchesText:text keywordsPresent:present secretRange:NULL] ) {
+		if ( (signInLinks || ![[rule objectForKey:@"switch"] isEqual:@"signInLinks"])
+			&& [self rule:rule matchesText:text keywordsPresent:present secretRange:NULL] ) {
 			found = [rule objectForKey:@"id"];
 			break;
 		}

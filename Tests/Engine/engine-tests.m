@@ -56,10 +56,10 @@ static NSString *Hex(const unsigned char *bytes, NSUInteger length)
 
 static void DetectorRules(void)
 {
-	SECTION("detector rules v3");
+	SECTION("detector rules v4");
 	FlycutCredentialDetector *detector = Detector();
 	CHECK(detector != nil, "rules load");
-	CHECK([detector rulesVersion] == 3, "rules version is 3, got %d", [detector rulesVersion]);
+	CHECK([detector rulesVersion] == 4, "rules version is 4, got %d", [detector rulesVersion]);
 	NSString *github = [@"ghp_" stringByAppendingString:@"Xk29fQ0aLmN3pR7sT1uV5wY8zB4cD6eF2gH0"];
 	CHECK([[detector credentialRuleInText:github] isEqualToString:@"github-token"], "a GitHub token is one");
 	NSString *transcriptionPrefix = @"Image (PNG)\n\nImage transcription:\n";
@@ -392,13 +392,13 @@ static BOOL PrepareLog(FlycutFolderSync *sync)
 @end
 
 @implementation RewriteDetector
--(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum
+-(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum signInLinks:(BOOL)signInLinks
 {
 	if ( [text hasPrefix:@"synthetic rewrite candidate"] ) {
 		self.scans++;
 		self.scannedOnMain |= [NSThread isMainThread];
 	}
-	return [super credentialRuleInText:text minimumRandomLength:minimum];
+	return [super credentialRuleInText:text minimumRandomLength:minimum signInLinks:signInLinks];
 }
 @end
 
@@ -1081,7 +1081,7 @@ static void MinimumRandomLength(void)
 	[classifier setMinimumRandomLength:8];
 	CHECK([classifier isCredentialText:eight] && [classifier isCredentialText:twelve], "at 8, both are");
 	[classifier setMinimumRandomLength:0];
-	CHECK([classifier minimumRandomLength] == 10 && [[classifier detector] rulesVersion] == 3, "0 returns to the rules' length, their version unchanged");
+	CHECK([classifier minimumRandomLength] == 10 && [[classifier detector] rulesVersion] == 4, "0 returns to the rules' length, their version unchanged");
 
 	NSString *folder = ScratchPath(@"minimum-folder");
 	[[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
@@ -1106,6 +1106,76 @@ static void MinimumRandomLength(void)
 	[mac.classifier setMinimumRandomLength:64];
 	CHECK(PrepareLog(mac.sync), "and after raising it again");
 	CHECK(sealed(before) && sealed(after) && sealed(plain), "which opens none of them");
+}
+
+static void SignInLinks(void)
+{
+	SECTION("sign-in links: whole parameter names, long random values, a switch that never opens a sealed line");
+	FlycutCredentialDetector *detector = Detector();
+	NSString *value = @"4Kd9Zq2Lm7Xw5Rt8Vb3Nc6";	// 22 characters
+	NSString *(^rule)(NSString *, NSString *) = ^NSString *(NSString *format, NSString *with) {
+		return [detector credentialRuleInText:[format stringByReplacingOccurrencesOfString:@"$" withString:with]];
+	};
+	for ( NSString *link in @[@"https://login.example.com/cb?code=$", @"https://login.example.com/cb?x=1&code=$&lang=en", @"https://login.example.com/cb#code=$",
+							  @"https://login.example.com/#/cb?ID_Token=$", @"https://login.example.com/cb#a=b&SAMLResponse=$", @"see https://login.example.com/?Session=$ now",
+							  @"login.example.com/cb?ticket=$", @"<a href=\"https://login.example.com/?a=b&amp;sid=$\">"] )
+		CHECK([rule(link, value) isEqualToString:@"url-sign-in-parameter"], "%s is a sign-in link", [link UTF8String]);
+	CHECK([[detector titleForRule:@"url-sign-in-parameter"] isEqualToString:@"sign-in link"], "its title");
+	CHECK([[detector visibleStartOfText:[@"https://login.example.com/cb?code=" stringByAppendingString:value] rule:@"url-sign-in-parameter"] isEqualToString:@"4"], "it shows its secret's first character");
+	for ( NSString *link in @[@"https://shop.example.com/?ticket=12345", @"https://shop.example.com/?code=PL", @"https://shop.example.com/?code=aaaaaaaaaaaaaaaaaaaaaaaa1B",
+							  @"https://shop.example.com/?ticket=a-perfectly-ordinary-event-name", @"https://shop.example.com/?session=4Kd9Zq2Lm7Xw5Rt8Vb3"] )
+		CHECK(!rule(link, @""), "%s stays visible", [link UTF8String]);
+	for ( NSString *name in @[@"state", @"nonce", @"zipcode", @"barcode", @"code_challenge", @"dib", @"utm_campaign", @"rec"] )
+		CHECK(!rule([NSString stringWithFormat:@"https://shop.example.com/?a=b&%@=$", name], value), "%s isn't one of the names", [name UTF8String]);
+
+	// Vibeterm ids are exempt, alone; whatever else a text holds isn't.
+	NSString *vibetermId = @"ses_d6f16a5f9ffeORY17qaVLPqCNH";
+	for ( NSString *text in @[@"$", @"$@m4max", @"$@", @"$)", @"$]", @"?$", @"($@mini).", @"(https://portal.example.net/session/$)", @"(https://portal.example.net/session/$",
+							  @"https://portal.example.net/session/$", @"https://portal.example.net/?sessionId=$", @"https://portal.example.net/#sessionID=$%40mini", @"session token: $",
+							  @"https://portal.example.net/?token=$"] )
+		CHECK(!rule(text, vibetermId), "%s is a Vibeterm id", [text UTF8String]);
+	NSString *github = [@"ghp_" stringByAppendingString:@"Xk29fQ0aLmN3pR7sT1uV5wY8zB4cD6eF2gH0"];
+	CHECK([rule([@"$ " stringByAppendingString:github], vibetermId) isEqualToString:@"github-token"], "an id beside a token");
+	CHECK([rule([@"https://portal.example.net/session/$?code=" stringByAppendingString:value], vibetermId) isEqualToString:@"url-sign-in-parameter"], "an id in a sign-in link");
+	CHECK([rule([@"https://portal.example.net/?sessionId=$&ticket=" stringByAppendingString:value], vibetermId) isEqualToString:@"url-sign-in-parameter"], "an exempt value before a real one");
+	CHECK([rule([@"session token: $\napi key: " stringByAppendingString:value], vibetermId) isEqualToString:@"generic-api-key"], "an id before an API key");
+	CHECK(rule(@"$Tr0ub4dor&3xyz", vibetermId) && rule(@"https://portal.example.net/?sessionId=$x9Q", vibetermId), "a value that only starts like an id");
+
+	// The switch.
+	FlycutCredentialClassifier *classifier = [[[FlycutCredentialClassifier alloc] initWithDetector:detector] autorelease];
+	NSString *link = [@"https://login.example.com/cb?code=" stringByAppendingString:value];
+	CHECK([classifier recognizesSignInLinks], "on unless turned off");
+	NSUInteger generation = [classifier generation];
+	[classifier setRecognizesSignInLinks:NO];
+	CHECK([classifier generation] != generation && ![[classifier detachedSnapshot] recognizesSignInLinks], "lists ask again, and a background rewrite uses it");
+	CHECK(![classifier isCredentialText:link], "off, a sign-in link is plain");
+	CHECK([classifier isCredentialText:[@"https://login.example.com/cb?token=" stringByAppendingString:value]] && [classifier isCredentialText:github], "every other rule stays on");
+	[classifier setRecognizesSignInLinks:YES];
+	CHECK([classifier isCredentialText:link], "on again, it is one");
+
+	NSString *folder = ScratchPath(@"sign-in-folder");
+	[[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+	FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:@"engine-tests-sign-in-token-0001"] autorelease];
+	TestMachine *mac = [[[TestMachine alloc] initNamed:@"mac-sign-in" folder:folder crypto:crypto] autorelease];
+	CHECK([mac.sync start] && PrepareLog(mac.sync), "the machine starts");
+	BOOL (^sealed)(NSString *) = ^BOOL (NSString *clipId) {
+		NSDictionary *put = [mac ownPutOf:clipId];
+		return [put objectForKey:@"enc"] && ![put objectForKey:@"contents"];
+	};
+	NSString *before = [[mac copyText:link] clipId], *unmarked = [[mac copyText:[link stringByAppendingString:@"2"]] clipId];
+	// As the rules before this version left them: an id recognized and sealed, and one the user marked.
+	NSString *oldId = @"ses_0123456789abAbCdEfGhIjKlMn", *markedId = @"ses_ba9876543210AbCdEfGhIjKlMn";
+	[mac.classifier noteSealedText:oldId];
+	[mac.classifier applyClass:FlycutCredentialClassCredential toContentId:[mac.classifier contentIdOfText:markedId] at:100 machine:@"peer"];
+	NSString *old = [[mac copyText:oldId] clipId], *marked = [[mac copyText:markedId] clipId], *fresh = [[mac copyText:vibetermId] clipId];
+	CHECK(sealed(before) && sealed(unmarked) && sealed(old) && sealed(marked) && !sealed(fresh), "what was sealed or marked stays so, a new id is plain");
+	[mac.classifier setRecognizesSignInLinks:NO];
+	NSString *after = [[mac copyText:[link stringByAppendingString:@"3"]] clipId];
+	CHECK(PrepareLog(mac.sync), "the log is maintained after turning it off");
+	CHECK(sealed(before) && sealed(old) && sealed(marked) && !sealed(after), "turning it off opens nothing; new links are plain");
+	[mac.classifier applyClass:FlycutCredentialClassPlain toContentId:[mac.classifier contentIdOfText:[link stringByAppendingString:@"2"]] at:200 machine:@"peer"];
+	CHECK(PrepareLog(mac.sync), "and after marking one Not a Credential");
+	CHECK(!sealed(unmarked) && sealed(before), "which opens that one only");
 }
 
 static NSUInteger EntriesWithText(TestMachine *machine, NSString *text)
@@ -1399,6 +1469,7 @@ int main(int argc, const char *argv[])
 		RelayedCopiesInStore();
 		RelayedCopiesSync();
 		MinimumRandomLength();
+		SignInLinks();
 		PersistedRewriteCheckpoint();
 		MirrorWaitsForApprovedSnapshot();
 		FirstExportAppliesPeerDeletions();

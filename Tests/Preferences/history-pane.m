@@ -65,7 +65,7 @@ int main(int argc, const char *argv[])
 		NSMutableArray *switches = [NSMutableArray array];
 		// The titles AppController -buildHistoryFeaturePreferences gives them.
 		for (NSString *title in @[@"Offer server archive search", @"Allow temporary credential reveal", @"Enable Remove Everywhere",
-			@"Merge Universal Clipboard copies", @"Show start of masked credentials"]) {
+			@"Merge Universal Clipboard copies", @"Show start of masked credentials", @"Mask sign-in links"]) {
 			NSButton *button = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
 			button.buttonType = NSButtonTypeSwitch;
 			button.title = title;

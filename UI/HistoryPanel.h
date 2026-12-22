@@ -21,6 +21,8 @@ extern NSString *const FlycutAllowCredentialReveal;
 extern NSString *const FlycutAllowRemoveEverywhere;
 // Masked credentials show their static start: a token's "glpat-", a password's first character.
 extern NSString *const FlycutShowCredentialStart;
+// An address with a long random sign-in value counts as a credential.
+extern NSString *const FlycutMaskSignInLinks;
 // The shortest random string taken for a password; unset, the credential rules' own minimum.
 extern NSString *const FlycutMinimumRandomPasswordLength;
 

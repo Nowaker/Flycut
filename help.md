@@ -66,6 +66,8 @@ A copy made on one Mac reaches the other Macs nearby through Universal Clipboard
 
 FlyCut masks what looks like a credential and seals it in sync. A masked token shows its fixed start (`glpat-`), a password its first character; **Preferences > History > Show start of masked credentials** turns that off.
 
+**Preferences > History > Mask sign-in links** covers addresses that carry a long random sign-in value (`code=`, `session=`, `ticket=` and the like). Turning it off applies to new text only.
+
 **Preferences > History > Shortest random password** sets how long a word of random letters and digits must be to count as a password: 10 characters unless you change it, from 8 to 64. Raising it applies to new text only. What was already recognized stays masked and sealed until you choose **Not a Credential** for it.
 
 **Video OCR (Mac)**

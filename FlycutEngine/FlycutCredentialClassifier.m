@@ -39,7 +39,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 	NSUInteger minimumRandomLength;
 }
 
-@synthesize historyDB, contentKey, detector, generation, showsCredentialStart;
+@synthesize historyDB, contentKey, detector, generation, showsCredentialStart, recognizesSignInLinks;
 
 +(instancetype) sharedClassifier
 {
@@ -61,6 +61,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 	remembered = [[NSMutableDictionary alloc] init];
 	localKey = [[FlycutSyncCrypto alloc] initWithToken:@""];
 	showsCredentialStart = YES;
+	recognizesSignInLinks = YES;
 	return self;
 }
 
@@ -90,6 +91,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 	[snapshot setContentKey:contentKey];
 	[snapshot setShowsCredentialStart:showsCredentialStart];
 	[snapshot setMinimumRandomLength:minimumRandomLength];
+	[snapshot setRecognizesSignInLinks:recognizesSignInLinks];
 	[snapshot->classes setDictionary:classes];
 	[snapshot->remembered setDictionary:remembered];
 	return snapshot;
@@ -108,9 +110,17 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 		generation++;
 }
 
+-(void) setRecognizesSignInLinks:(BOOL)recognizes
+{
+	if ( recognizes != recognizesSignInLinks )
+		generation++;
+	recognizesSignInLinks = recognizes;
+}
+
 -(NSDictionary *) rewritePolicy
 {
-	return @{@"rules": [detector policySignature] ?: @"none", @"minimumRandomLength": @([self minimumRandomLength]), @"classes": [[classes copy] autorelease],
+	return @{@"rules": [detector policySignature] ?: @"none", @"minimumRandomLength": @([self minimumRandomLength]),
+			 @"signInLinks": @(recognizesSignInLinks), @"classes": [[classes copy] autorelease],
 			 @"remembered": [[remembered copy] autorelease]};
 }
 
@@ -146,7 +156,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 		return nil;
 	NSString *rule = [remembered objectForKey:cid];
 	if ( !rule ) {
-		rule = [detector credentialRuleInText:text minimumRandomLength:[self minimumRandomLength]];
+		rule = [detector credentialRuleInText:text minimumRandomLength:[self minimumRandomLength] signInLinks:recognizesSignInLinks];
 		if ( rule )
 			[self remember:rule forContentId:cid];
 	}
@@ -241,7 +251,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 	NSString *cid = [text length] ? [self contentIdOfText:text] : nil;
 	if ( !cid || [remembered objectForKey:cid] )
 		return;
-	[self remember:[detector credentialRuleInText:text minimumRandomLength:[self minimumRandomLength]] ?: kSealedRule forContentId:cid];
+	[self remember:[detector credentialRuleInText:text minimumRandomLength:[self minimumRandomLength] signInLinks:YES] ?: kSealedRule forContentId:cid];
 }
 
 -(void) dealloc

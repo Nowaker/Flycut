@@ -163,6 +163,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 		@YES, FlycutAllowRemoveEverywhere,
 		@YES, FlycutMergeRelayedCopies,
 		@YES, FlycutShowCredentialStart,
+		@YES, FlycutMaskSignInLinks,
         nil]];
 
 	/* For testing, the ability to force initial values of the sync settings:
@@ -972,10 +973,11 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 				pane = [tab view];
 	}
 	NSArray *titles = @[@"Offer server archive search", @"Allow temporary credential reveal", @"Enable Remove Everywhere",
-						@"Merge Universal Clipboard copies", @"Show start of masked credentials"];
+						@"Merge Universal Clipboard copies", @"Show start of masked credentials", @"Mask sign-in links"];
 	NSArray *keys = @[FlycutOfferArchiveSearch, FlycutAllowCredentialReveal, FlycutAllowRemoveEverywhere, FlycutMergeRelayedCopies,
-					  FlycutShowCredentialStart];
+					  FlycutShowCredentialStart, FlycutMaskSignInLinks];
 	[[FlycutCredentialClassifier sharedClassifier] setShowsCredentialStart:[[NSUserDefaults standardUserDefaults] boolForKey:FlycutShowCredentialStart]];
+	[[FlycutCredentialClassifier sharedClassifier] setRecognizesSignInLinks:[[NSUserDefaults standardUserDefaults] boolForKey:FlycutMaskSignInLinks]];
 	NSMutableArray *switches = [NSMutableArray array];
 	for ( NSUInteger i = 0; i < [keys count]; i++ ) {
 		NSButton *button = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -983,6 +985,9 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 		[button setTitle:[titles objectAtIndex:i]];
 		[button setIdentifier:[keys objectAtIndex:i]];
 		[self setBinding:@"value" forKey:[keys objectAtIndex:i] andOrAction:@selector(historyFeaturePreferenceChanged:) on:button];
+		if ( [[keys objectAtIndex:i] isEqual:FlycutMaskSignInLinks] )
+			[button setToolTip:@"An address with a long random sign-in value, such as code= or session=, is masked and sealed in sync. "
+				@"Turning it off doesn't unmask what was already recognized; use Not a Credential for that."];
 		[switches addObject:button];
 	}
 	[self applyMinimumRandomPasswordLength];
@@ -1040,6 +1045,10 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 		historyRemovalGeneration++;
 	if ( [[sender identifier] isEqual:FlycutShowCredentialStart] )
 		[[FlycutCredentialClassifier sharedClassifier] setShowsCredentialStart:[sender state] == NSControlStateValueOn];
+	if ( [[sender identifier] isEqual:FlycutMaskSignInLinks] ) {
+		[[FlycutCredentialClassifier sharedClassifier] setRecognizesSignInLinks:[sender state] == NSControlStateValueOn];
+		[self updateMenu];
+	}
 	[historyPanel historyPreferencesChanged];
 }
 

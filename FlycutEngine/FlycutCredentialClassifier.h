@@ -41,6 +41,9 @@ extern NSString *const FlycutCredentialClassPlain;		// "plain"
 // minimum applies to texts not recognized before: one that was stays a credential, and sealed in sync logs, until
 // the user classifies it plain.
 @property (nonatomic, assign) NSUInteger minimumRandomLength;
+// Whether an address with a long random sign-in value (code=, session=, ticket=) counts as a credential. YES. NO
+// applies to texts not recognized before, as a longer minimum does.
+@property (nonatomic, assign) BOOL recognizesSignInLinks;
 
 // The snapshot has its own classifier dictionaries and no database connection.
 -(FlycutCredentialClassifier *) detachedSnapshot;

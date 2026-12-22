@@ -30,8 +30,9 @@
 // The id of the first rule that matches, or nil: a rule's id, "password" or "token" (a lone random-looking
 // word), or "random-string".
 -(NSString *) credentialRuleInText:(NSString *)text;
-// The same, taking random strings of at least that many characters for one, instead of the rules' minimum.
--(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum;
+// The same, taking random strings of at least that many characters for one, instead of the rules' minimum, and
+// leaving out the rules of the "signInLinks" switch when signInLinks is NO.
+-(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum signInLinks:(BOOL)signInLinks;
 @property (nonatomic, readonly) NSUInteger minimumRandomLength;	// the rules' ("random" / "minRandomLength")
 // What a rule's matches are called ("GitHub token", "password", "random string"); "credential" for an unknown id.
 -(NSString *) titleForRule:(NSString *)ruleId;
