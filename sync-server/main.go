@@ -49,6 +49,8 @@ type server struct {
 	dir   string
 	token []byte
 	mu    sync.Mutex // serializes writes; reads go through the filesystem
+	// How many times each log was replaced since the start, so the index doesn't take a new one for the old one grown.
+	replaced map[string]int64
 
 	webOnce  sync.Once
 	webState *webApp
@@ -225,7 +227,6 @@ func (s *server) append(w http.ResponseWriter, r *http.Request, machine string) 
 		http.Error(w, "offset mismatch", http.StatusConflict)
 		return
 	}
-	s.web().index = nil
 	if _, err := f.Write(body); err != nil {
 		http.Error(w, "cannot write log", http.StatusInternalServerError)
 		return
@@ -250,7 +251,6 @@ func (s *server) replace(w http.ResponseWriter, r *http.Request, machine string)
 		http.Error(w, "cannot write log", http.StatusInternalServerError)
 		return
 	}
-	s.web().index = nil
 	s.removeUnreferencedBlobs(machine, body)
 	s.scrubPurged(machine, purgesIn(body))
 	w.Header().Set("X-Log-Size", strconv.Itoa(len(body)))
@@ -354,6 +354,7 @@ func main() {
 		go func() { failed <- srv.Serve(listener) }()
 	}
 	log.Printf("flycut-sync-server listening on %s, logs in %s", strings.Join(addrs, ", "), *dataDir)
+	go store.web().currentIndex() // so the first page doesn't wait for every log to be read
 	startOCR()
 	log.Fatal(<-failed)
 }

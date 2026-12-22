@@ -18,10 +18,7 @@ const (
 	relayedCopySeconds       = 300
 )
 
-func (c *webClipping) relayed() bool {
-	if c.Relayed {
-		return true
-	}
+func (c *clipContent) hasUniversalClipboardMarker() bool {
 	for _, item := range c.Items {
 		for _, r := range item {
 			if r.T == universalClipboardMarker {
@@ -32,7 +29,7 @@ func (c *webClipping) relayed() bool {
 	return false
 }
 
-func (c *webClipping) dataFingerprint() string {
+func (c *clipContent) dataFingerprint() string {
 	var fingerprint strings.Builder
 	for _, item := range c.Items {
 		fingerprint.WriteByte('|')
@@ -54,16 +51,15 @@ func sameCopy(a, b *webClipping) bool {
 	if !a.Described && !b.Described && strings.TrimPrefix(a.text, byteOrderMark) == strings.TrimPrefix(b.text, byteOrderMark) {
 		return true
 	}
-	fingerprint := a.dataFingerprint()
-	return strings.Trim(fingerprint, "|") != "" && fingerprint == b.dataFingerprint()
+	return strings.Trim(a.fingerprint, "|") != "" && a.fingerprint == b.fingerprint
 }
 
 // Of two relayed copies the earlier stays, by copy time then id, so everyone keeps the same one.
 func (c *webClipping) yieldsTo(other *webClipping) bool {
-	if c == other || !c.relayed() || !sameCopy(c, other) {
+	if c == other || !c.Relayed || !sameCopy(c, other) {
 		return false
 	}
-	if !other.relayed() {
+	if !other.Relayed {
 		return true
 	}
 	if other.Ts != c.Ts {
@@ -82,7 +78,7 @@ func hideRelayedCopies(clips []*webClipping) (shown, hidden []*webClipping) {
 	}
 	var relayed []*webClipping
 	for _, c := range clips {
-		if c.relayed() {
+		if c.Relayed {
 			relayed = append(relayed, c)
 		} else {
 			show(c)

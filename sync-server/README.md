@@ -37,6 +37,9 @@ flycut.example.ts.net {
 }
 ```
 
+On a Mac, run it from a LaunchAgent with `ProcessType` set to `Interactive`. In the other classes a busy Mac gives
+it so little processor and disk time that a web history page can take minutes.
+
 ## Rebuilding a lost server
 
 Every client keeps a copy of every machine's log it synced, with that pasteboard data, in

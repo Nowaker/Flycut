@@ -21,7 +21,7 @@ type ocrSource struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-func (c *webClipping) ocrSource() ocrSource {
+func (c *clipContent) ocrSource() ocrSource {
 	return ocrSource{c.List, c.ID, c.Machine, c.At, fmt.Sprintf("%x", sha256.Sum256(c.event))}
 }
 
@@ -51,7 +51,7 @@ func regularFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func (c *webClipping) findOCRMedia(videoEnabled bool) (representation, bool) {
+func (c *clipContent) findOCRMedia(videoEnabled bool) (representation, bool) {
 	var video representation
 	for _, item := range c.Items {
 		for _, rep := range item {
@@ -69,7 +69,7 @@ func (c *webClipping) findOCRMedia(videoEnabled bool) (representation, bool) {
 	return video, video.B != ""
 }
 
-func (c *webClipping) hasOCRMedia() bool {
+func (c *clipContent) hasOCRMedia() bool {
 	_, ok := c.findOCRMedia(true)
 	return ok && machineName.MatchString(c.Machine)
 }
@@ -93,10 +93,23 @@ func (s *server) readOCR(source ocrSource) ([]ocrRecord, error) {
 	return annotation.Results, nil
 }
 
-func (a *webApp) projectOCR(index *webIndex, c *webClipping, records []ocrRecord) {
-	var projection *ocrSearchText
-	defer func() { c.ocr.Store(projection) }()
-	if len(records) == 0 || c.sealed() || c.credential() {
+type recognizedText struct{ text, cid, path string }
+
+// readRecognizedText reads a clipping's annotation, once: only publishOCR writes one. Called with indexMu held.
+func (a *webApp) readRecognizedText(c *clipContent) {
+	if c.ocrRead {
+		return
+	}
+	records, err := a.s.readOCR(c.ocrSource())
+	if err == nil {
+		a.noteRecognizedText(c, records)
+	}
+	c.ocrRead = true
+}
+
+func (a *webApp) noteRecognizedText(c *clipContent, records []ocrRecord) {
+	c.recognized = nil
+	if len(records) == 0 || c.sealed() {
 		return
 	}
 	r := records[len(records)-1]
@@ -104,26 +117,34 @@ func (a *webApp) projectOCR(index *webIndex, c *webClipping, records []ocrRecord
 	if !found || rep.B != r.Blob || rep.S || r.Sensitive || r.Enc == "" {
 		return
 	}
-	text, err := a.sealer.open(r.Enc)
-	if err == nil && index.classes[a.sealer.cid(text)] != classCredential {
-		projection = &ocrSearchText{strings.ToLower(text), filepath.Join(a.s.blobDir(c.Machine), rep.B)}
+	if text, err := a.sealer.open(r.Enc); err == nil {
+		c.recognized = &recognizedText{strings.ToLower(text), a.sealer.cid(text), filepath.Join(a.s.blobDir(c.Machine), rep.B)}
 	}
+}
+
+// projectOCR lets searches see the text recognized in a clipping's image, unless either is a credential.
+func (index *webIndex) projectOCR(c *webClipping) {
+	var projection *ocrSearchText
+	if r := c.recognized; r != nil && !c.credential() && index.classes[r.cid] != classCredential {
+		projection = &ocrSearchText{r.text, r.path}
+	}
+	c.ocr.Store(projection)
 }
 
 // publishOCR stores one completed result for the exact winning put and configuration.
 // The caller classifies recognized text before calling. Empty (or whitespace-only) text is a completed result.
-// Source replay is cached across calls; only machine-log changes trigger a rebuild.
 func (s *server) publishOCR(source ocrSource, result ocrResult) (bool, error) {
 	if result.Config == "" || !blobName.MatchString(result.Blob) {
 		return false, errors.New("OCR result requires a configuration and image address")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	a := s.web()
-	index, err := a.currentIndexLocked()
+	a.indexMu.Lock()
+	defer a.indexMu.Unlock()
+	index, err := a.currentIndexHoldingLogs()
 	if err != nil {
 		return false, err
 	}
+	defer s.mu.Unlock()
 	c := index.byKey[clipKey(source.List, source.ID)]
 	if c == nil || !machineName.MatchString(c.Machine) || c.ocrSource() != source {
 		return false, errOCRSourceChanged
@@ -153,7 +174,8 @@ func (s *server) publishOCR(source ocrSource, result ocrResult) (bool, error) {
 	if err := writeOCR(s.ocrPath(source), ocrAnnotation{source, records}); err != nil {
 		return false, err
 	}
-	a.projectOCR(index, c, records)
+	a.noteRecognizedText(c.clipContent, records)
+	index.projectOCR(c)
 	return true, nil
 }
 

@@ -60,6 +60,10 @@ func (s *server) writeLogFile(machine string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+	if s.replaced == nil {
+		s.replaced = map[string]int64{}
+	}
+	s.replaced[machine]++
 	return os.Rename(tmp.Name(), s.path(machine))
 }
 
@@ -354,7 +358,6 @@ func (s *server) writeWebEvents(events []map[string]any) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.web().index = nil
 	if err := s.appendLines(webMachine, lines); err != nil {
 		return err
 	}
