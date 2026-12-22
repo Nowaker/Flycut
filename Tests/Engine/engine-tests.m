@@ -392,13 +392,13 @@ static BOOL PrepareLog(FlycutFolderSync *sync)
 @end
 
 @implementation RewriteDetector
--(NSString *) credentialRuleInText:(NSString *)text
+-(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum
 {
 	if ( [text hasPrefix:@"synthetic rewrite candidate"] ) {
 		self.scans++;
 		self.scannedOnMain |= [NSThread isMainThread];
 	}
-	return [super credentialRuleInText:text];
+	return [super credentialRuleInText:text minimumRandomLength:minimum];
 }
 @end
 
@@ -1063,6 +1063,51 @@ static void RelayedCopiesInStore(void)
 	SetArgumentDefault(FlycutMergeRelayedCopies, nil);
 }
 
+static void MinimumRandomLength(void)
+{
+	SECTION("shortest random password: a setting, which never opens a sealed line");
+	FlycutCredentialClassifier *classifier = [[[FlycutCredentialClassifier alloc] initWithDetector:Detector()] autorelease];
+	NSString *eight = @"k7Rw2Xn5", *twelve = @"Jk7Rw2Xn5Bq9", *sixteen = @"Jk7Rw2Xn5Bq9LtZ4";
+	CHECK([classifier minimumRandomLength] == 10, "10 characters unless set");
+	CHECK(![classifier isCredentialText:eight], "8 random characters aren't a password by default");
+	NSUInteger generation = [classifier generation];
+	[classifier setMinimumRandomLength:10];
+	CHECK([classifier generation] == generation, "setting the same length changes nothing");
+	[classifier setMinimumRandomLength:16];
+	CHECK([classifier generation] != generation, "another length has lists ask again");
+	CHECK(![classifier isCredentialText:twelve] && [classifier isCredentialText:sixteen], "at 16, 12 characters are plain and 16 a password");
+	CHECK([classifier isCredentialText:@"Tr0ub4dor&3xyz"] && [classifier isCredentialText:@"abcDEF-123ghi-jkl456"], "the other checks keep their own lengths");
+	CHECK([[classifier detachedSnapshot] minimumRandomLength] == 16, "a background rewrite uses the length it started with");
+	[classifier setMinimumRandomLength:8];
+	CHECK([classifier isCredentialText:eight] && [classifier isCredentialText:twelve], "at 8, both are");
+	[classifier setMinimumRandomLength:0];
+	CHECK([classifier minimumRandomLength] == 10 && [[classifier detector] rulesVersion] == 3, "0 returns to the rules' length, their version unchanged");
+
+	NSString *folder = ScratchPath(@"minimum-folder");
+	[[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+	FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:@"engine-tests-minimum-token-0001"] autorelease];
+	TestMachine *mac = [[[TestMachine alloc] initNamed:@"mac-minimum" folder:folder crypto:crypto] autorelease];
+	CHECK([mac.sync start] && PrepareLog(mac.sync), "the machine starts");
+	BOOL (^sealed)(NSString *) = ^BOOL (NSString *clipId) {
+		NSDictionary *put = [mac ownPutOf:clipId];
+		return [put objectForKey:@"enc"] && ![put objectForKey:@"contents"];
+	};
+	NSString *before = [[mac copyText:twelve] clipId], *plain = [[mac copyText:eight] clipId];
+	CHECK(sealed(before) && !sealed(plain), "at 10, 12 characters are sealed and 8 aren't");
+	[mac.classifier setMinimumRandomLength:16];
+	NSString *after = [[mac copyText:@"Wd5Pq8Ns3Kv6"] clipId];
+	CHECK(PrepareLog(mac.sync), "the log is maintained after raising it");
+	CHECK(sealed(before) && !sealed(after), "raising it leaves the sealed line sealed; new text of that length is plain");
+	[mac.history persistUpdatedClipping:[mac.history clippingAtPosition:[mac.history indexOfClippingWithId:before]]];
+	CHECK(sealed(before) && [mac.classifier isCredentialText:twelve], "written again, it is sealed again");
+	[mac.classifier setMinimumRandomLength:8];
+	CHECK(PrepareLog(mac.sync), "the log is maintained after lowering it");
+	CHECK(sealed(before) && sealed(after) && sealed(plain), "lowering it seals the lines it now covers");
+	[mac.classifier setMinimumRandomLength:64];
+	CHECK(PrepareLog(mac.sync), "and after raising it again");
+	CHECK(sealed(before) && sealed(after) && sealed(plain), "which opens none of them");
+}
+
 static NSUInteger EntriesWithText(TestMachine *machine, NSString *text)
 {
 	NSUInteger count = 0;
@@ -1353,6 +1398,7 @@ int main(int argc, const char *argv[])
 		SyncClassesAndPurges();
 		RelayedCopiesInStore();
 		RelayedCopiesSync();
+		MinimumRandomLength();
 		PersistedRewriteCheckpoint();
 		MirrorWaitsForApprovedSnapshot();
 		FirstExportAppliesPeerDeletions();

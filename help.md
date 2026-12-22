@@ -62,6 +62,12 @@ When FlyCut reads text in a copied image, it puts that text on the clipboard nex
 
 A copy made on one Mac reaches the other Macs nearby through Universal Clipboard and through FlyCut's sync. **Preferences > History > Merge Universal Clipboard copies** (on by default) keeps one entry for it, the one from the Mac it was copied on. Removing that entry, or marking it as a credential, covers the copy the other Mac recorded too. A copy from a device that doesn't sync, such as an iPhone, is kept.
 
+**Credentials (Mac)**
+
+FlyCut masks what looks like a credential and seals it in sync. A masked token shows its fixed start (`glpat-`), a password its first character; **Preferences > History > Show start of masked credentials** turns that off.
+
+**Preferences > History > Shortest random password** sets how long a word of random letters and digits must be to count as a password: 10 characters unless you change it, from 8 to 64. Raising it applies to new text only. What was already recognized stays masked and sealed until you choose **Not a Credential** for it.
+
 **Video OCR (Mac)**
 
 Use **Preferences > Video OCR** to read text in copied inline MOV or MP4 clips. This build does not bundle a decoder. Set the decoder field to a trusted local FFmpeg 9.1 executable (tested with Homebrew `9.1_1`, available through `/opt/homebrew/opt/ffmpeg/bin/ffmpeg` when that version is installed). FlyCut does not search `PATH` or download a decoder. Recheck compatibility if that path points to a different build.

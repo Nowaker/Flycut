@@ -63,13 +63,23 @@ int main(int argc, const char *argv[])
 		NSBox *box = [tabs tabViewItemAtIndex:index].view.subviews.firstObject;
 
 		NSMutableArray *switches = [NSMutableArray array];
-		for (int i = 1; i <= 5; i++) {
+		// The titles AppController -buildHistoryFeaturePreferences gives them.
+		for (NSString *title in @[@"Offer server archive search", @"Allow temporary credential reveal", @"Enable Remove Everywhere",
+			@"Merge Universal Clipboard copies", @"Show start of masked credentials"]) {
 			NSButton *button = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
 			button.buttonType = NSButtonTypeSwitch;
-			button.title = [NSString stringWithFormat:@"Show start of masked credentials %d", i];
+			button.title = title;
 			[switches addObject:button];
 		}
-		[UKPrefsPanel addRowsOfViews:switches belowBox:box];
+		NSView *cell = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 232, 18)] autorelease];
+		NSTextField *label = [NSTextField labelWithString:@"Shortest random password"];
+		label.frame = NSMakeRect(2, 1, 170, 17);
+		NSTextField *field = [[[NSTextField alloc] initWithFrame:NSMakeRect(174, -1, 40, 21)] autorelease];
+		field.integerValue = 10;
+		[cell addSubview:label];
+		[cell addSubview:field];
+		NSArray *added = [switches arrayByAddingObject:cell];
+		[UKPrefsPanel addRowsOfViews:added belowBox:box];
 		panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];	// readable without the window behind it
 		[tabs selectTabViewItemAtIndex:index];
 		UKPrefsPanel *preferences = [[[UKPrefsPanel alloc] init] autorelease];
@@ -81,6 +91,7 @@ int main(int argc, const char *argv[])
 		CollectControls(box, controls);
 		Require(controls.count > 20, @"the pane's own controls are found");
 		for (NSButton *button in switches) {
+			Require(button.fittingSize.width <= NSWidth(button.frame), [button.title stringByAppendingString:@" fits its column"]);
 			NSRect frame = [button convertRect:button.bounds toView:nil];
 			Require(NSContainsRect(panel.contentView.frame, frame), [button.title stringByAppendingString:@" is inside the window"]);
 			for (NSControl *control in controls)

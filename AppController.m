@@ -46,6 +46,8 @@ static const NSUInteger TextRecognitionRememberedResults = 32;
 static const NSUInteger VideoRecognitionInputBytes = 64u << 20;
 static const NSUInteger VideoRecognitionOutputBytes = 32u << 20;
 static const NSUInteger VideoRecognitionPixels = 3840u * 2160u;
+// Below 8 characters ordinary identifiers look random; the check is tested up to 64.
+enum { MinimumRandomPasswordLengthFloor = 8, MinimumRandomPasswordLengthCeiling = 64 };
 enum { VideoRecognitionPresetCount = 5, VideoRecognitionDefaultPreset = 2 };
 static const NSUInteger VideoRecognitionDurations[VideoRecognitionPresetCount] = {5, 10, 20, 30, 60};
 static const NSUInteger VideoRecognitionFrameLimits[VideoRecognitionPresetCount] = {4, 8, 12, 20, 32};
@@ -983,7 +985,53 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 		[self setBinding:@"value" forKey:[keys objectAtIndex:i] andOrAction:@selector(historyFeaturePreferenceChanged:) on:button];
 		[switches addObject:button];
 	}
+	[self applyMinimumRandomPasswordLength];
+	[switches addObject:[self minimumRandomPasswordLengthControl]];
 	[UKPrefsPanel addRowsOfViews:switches belowBox:[[pane subviews] firstObject]];
+}
+
+-(NSView *) minimumRandomPasswordLengthControl
+{
+	NSString *help = @"Random letters and digits of at least this many characters are treated as a password: masked, and sealed in sync. "
+		@"Raising it doesn't unmask what was already recognized; use Not a Credential for that.";
+	NSView *cell = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 232, 18)] autorelease];
+	NSTextField *label = [NSTextField labelWithString:@"Shortest random password"];
+	[label setFrame:NSMakeRect(2, 1, 170, 17)];
+	[label setToolTip:help];
+	NSTextField *field = [[[NSTextField alloc] initWithFrame:NSMakeRect(174, -1, 40, 21)] autorelease];
+	NSNumberFormatter *formatter = [[[NSNumberFormatter alloc] init] autorelease];
+	[formatter setAllowsFloats:NO];
+	[field setFormatter:formatter];
+	[field setIntegerValue:[[FlycutCredentialClassifier sharedClassifier] minimumRandomLength]];
+	[field setToolTip:help];
+	// Not bound: a binding would apply each digit as it is typed, and what a short minimum recognizes is remembered.
+	[[field cell] setSendsActionOnEndEditing:YES];
+	[field setTarget:self];
+	[field setAction:@selector(minimumRandomPasswordLengthChanged:)];
+	[cell addSubview:label];
+	[cell addSubview:field];
+	return cell;
+}
+
+-(void) applyMinimumRandomPasswordLength
+{
+	NSInteger chosen = [[NSUserDefaults standardUserDefaults] integerForKey:FlycutMinimumRandomPasswordLength];
+	[[FlycutCredentialClassifier sharedClassifier] setMinimumRandomLength:chosen > 0
+		? MIN(MAX(chosen, MinimumRandomPasswordLengthFloor), MinimumRandomPasswordLengthCeiling) : 0];
+}
+
+-(IBAction) minimumRandomPasswordLengthChanged:(NSTextField *)sender
+{
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	NSInteger chosen = [sender integerValue];
+	if ( chosen > 0 && chosen != (NSInteger)[classifier minimumRandomLength] ) {
+		[[NSUserDefaults standardUserDefaults] setInteger:MIN(MAX(chosen, MinimumRandomPasswordLengthFloor), MinimumRandomPasswordLengthCeiling)
+												   forKey:FlycutMinimumRandomPasswordLength];
+		[self applyMinimumRandomPasswordLength];
+		[self updateMenu];
+		[historyPanel historyPreferencesChanged];
+	}
+	[sender setIntegerValue:[classifier minimumRandomLength]];
 }
 
 -(IBAction) historyFeaturePreferenceChanged:(NSButton *)sender

@@ -91,6 +91,7 @@ NSString *const FlycutOfferArchiveSearch = @"offerArchiveSearch";
 NSString *const FlycutAllowCredentialReveal = @"allowCredentialReveal";
 NSString *const FlycutAllowRemoveEverywhere = @"allowRemoveEverywhere";
 NSString *const FlycutShowCredentialStart = @"showCredentialStart";
+NSString *const FlycutMinimumRandomPasswordLength = @"minimumRandomPasswordLength";
 
 @implementation HistoryPanel {
 	NSSearchField *searchField;

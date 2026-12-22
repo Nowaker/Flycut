@@ -36,6 +36,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 	NSMutableDictionary *classes;		// cid -> {"cls", "at", "m"}
 	NSMutableDictionary *remembered;	// cid -> rule id
 	FlycutSyncCrypto *localKey;
+	NSUInteger minimumRandomLength;
 }
 
 @synthesize historyDB, contentKey, detector, generation, showsCredentialStart;
@@ -88,14 +89,28 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 	FlycutCredentialClassifier *snapshot = [[[FlycutCredentialClassifier alloc] initWithDetector:detector] autorelease];
 	[snapshot setContentKey:contentKey];
 	[snapshot setShowsCredentialStart:showsCredentialStart];
+	[snapshot setMinimumRandomLength:minimumRandomLength];
 	[snapshot->classes setDictionary:classes];
 	[snapshot->remembered setDictionary:remembered];
 	return snapshot;
 }
 
+-(NSUInteger) minimumRandomLength
+{
+	return minimumRandomLength ?: [detector minimumRandomLength];
+}
+
+-(void) setMinimumRandomLength:(NSUInteger)minimum
+{
+	NSUInteger before = [self minimumRandomLength];
+	minimumRandomLength = minimum;
+	if ( [self minimumRandomLength] != before )
+		generation++;
+}
+
 -(NSDictionary *) rewritePolicy
 {
-	return @{@"rules": [detector policySignature] ?: @"none", @"classes": [[classes copy] autorelease],
+	return @{@"rules": [detector policySignature] ?: @"none", @"minimumRandomLength": @([self minimumRandomLength]), @"classes": [[classes copy] autorelease],
 			 @"remembered": [[remembered copy] autorelease]};
 }
 
@@ -131,7 +146,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 		return nil;
 	NSString *rule = [remembered objectForKey:cid];
 	if ( !rule ) {
-		rule = [detector credentialRuleInText:text];
+		rule = [detector credentialRuleInText:text minimumRandomLength:[self minimumRandomLength]];
 		if ( rule )
 			[self remember:rule forContentId:cid];
 	}
@@ -226,7 +241,7 @@ NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *tex
 	NSString *cid = [text length] ? [self contentIdOfText:text] : nil;
 	if ( !cid || [remembered objectForKey:cid] )
 		return;
-	[self remember:[detector credentialRuleInText:text] ?: kSealedRule forContentId:cid];
+	[self remember:[detector credentialRuleInText:text minimumRandomLength:[self minimumRandomLength]] ?: kSealedRule forContentId:cid];
 }
 
 -(void) dealloc

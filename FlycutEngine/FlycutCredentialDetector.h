@@ -30,6 +30,9 @@
 // The id of the first rule that matches, or nil: a rule's id, "password" or "token" (a lone random-looking
 // word), or "random-string".
 -(NSString *) credentialRuleInText:(NSString *)text;
+// The same, taking random strings of at least that many characters for one, instead of the rules' minimum.
+-(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum;
+@property (nonatomic, readonly) NSUInteger minimumRandomLength;	// the rules' ("random" / "minRandomLength")
 // What a rule's matches are called ("GitHub token", "password", "random string"); "credential" for an unknown id.
 -(NSString *) titleForRule:(NSString *)ruleId;
 // What a masked credential may show of itself: the static start of the rule's secret ("glpat-" of a GitLab token),

@@ -449,10 +449,15 @@ static NSRange SecretRange(NSTextCheckingResult *match, NSUInteger secretGroup)
 	return likelihood;
 }
 
--(BOOL) isRandomString:(NSString *)word
+-(NSUInteger) minimumRandomLength
+{
+	return [[random objectForKey:@"minRandomLength"] unsignedIntegerValue];
+}
+
+-(BOOL) isRandomString:(NSString *)word minimumLength:(NSUInteger)minimum
 {
 	NSUInteger length = [word length];
-	if ( !random || length < [[random objectForKey:@"minRandomLength"] unsignedIntegerValue] || length > [[random objectForKey:@"maxLength"] unsignedIntegerValue] )
+	if ( !random || length < minimum || length > [[random objectForKey:@"maxLength"] unsignedIntegerValue] )
 		return NO;
 	BOOL upper = NO, digit = NO, allHex = YES;
 	for ( NSUInteger i = 0; i < length; i++ ) {
@@ -476,6 +481,11 @@ static NSRange SecretRange(NSTextCheckingResult *match, NSUInteger secretGroup)
 
 -(NSString *) credentialRuleInText:(NSString *)text
 {
+	return [self credentialRuleInText:text minimumRandomLength:[self minimumRandomLength]];
+}
+
+-(NSString *) credentialRuleInText:(NSString *)text minimumRandomLength:(NSUInteger)minimum
+{
 	text = [self scannedText:text];
 	if ( [text length] == 0 )
 		return nil;
@@ -493,7 +503,7 @@ static NSRange SecretRange(NSTextCheckingResult *match, NSUInteger secretGroup)
 	NSString *kind = standalone ? [self loneRandomWordKind:text] : nil;
 	if ( kind )
 		return kind;
-	if ( [self isRandomString:text] )
+	if ( [self isRandomString:text minimumLength:minimum] )
 		return @"random-string";
 	return nil;
 }

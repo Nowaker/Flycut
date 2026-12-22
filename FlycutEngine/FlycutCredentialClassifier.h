@@ -37,6 +37,10 @@ extern NSString *const FlycutCredentialClassPlain;		// "plain"
 @property (nonatomic, readonly) NSUInteger generation;
 // Whether a masked credential shows its static start (a token's "glpat-", a password's first character). YES.
 @property (nonatomic, assign) BOOL showsCredentialStart;
+// The shortest random string taken for a password; 0 for the rules' own minimum, which it then returns. A longer
+// minimum applies to texts not recognized before: one that was stays a credential, and sealed in sync logs, until
+// the user classifies it plain.
+@property (nonatomic, assign) NSUInteger minimumRandomLength;
 
 // The snapshot has its own classifier dictionaries and no database connection.
 -(FlycutCredentialClassifier *) detachedSnapshot;
