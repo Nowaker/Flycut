@@ -12,10 +12,13 @@
 
 #import "FlycutClipping.h"
 
+NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipboard";
+
 @implementation FlycutClipping
 
 @synthesize items = clipItems, contentsDescribeItems = clipContentsDescribeItems;
 @synthesize hasRecognizedText = clipHasRecognizedText;
+@synthesize relayed = clipRelayed;
 @synthesize credentialRule, credentialGeneration;
 
 -(id) init

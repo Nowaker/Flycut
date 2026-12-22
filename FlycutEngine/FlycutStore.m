@@ -13,6 +13,44 @@
 #import "FlycutStore.h"
 #import "FlycutClipping.h"
 
+NSString *const FlycutMergeRelayedCopies = @"mergeUniversalClipboardCopies";
+const NSInteger FlycutRelayedCopySeconds = 300;	// long enough for an image to be read and the text relayed again
+
+static NSString *FingerprintWithoutMarker(FlycutClipping *clipping)
+{
+	NSMutableString *fingerprint = [NSMutableString string];
+	for ( NSArray *item in [clipping items] ) {
+		[fingerprint appendString:@"|"];
+		for ( NSDictionary *representation in item )
+			if ( ![[representation objectForKey:@"t"] isEqual:FlycutUniversalClipboardMarkerType] )
+				[fingerprint appendFormat:@"%@=%@;", [representation objectForKey:@"t"], [representation objectForKey:@"b"]];
+	}
+	return fingerprint;
+}
+
+static BOOL SameCopy(FlycutClipping *a, FlycutClipping *b)
+{
+	if ( labs([a timestamp] - [b timestamp]) > FlycutRelayedCopySeconds )
+		return NO;
+	// The text covers a copy written again with its recognized text, which Universal Clipboard relays as another.
+	if ( ![a contentsDescribeItems] && ![b contentsDescribeItems] && [[a contents] isEqualToString:[b contents]] )
+		return YES;
+	NSString *fingerprint = FingerprintWithoutMarker(a);
+	return [fingerprint length] && [fingerprint isEqualToString:FingerprintWithoutMarker(b)];
+}
+
+// Of two relayed copies the earlier stays, by copy time then id, so every machine keeps the same one.
+static BOOL RelayedCopyYieldsTo(FlycutClipping *relayed, FlycutClipping *other)
+{
+	if ( other == relayed || ![relayed relayed] || !SameCopy(relayed, other) )
+		return NO;
+	if ( ![other relayed] )
+		return YES;
+	if ( [other timestamp] != [relayed timestamp] )
+		return [other timestamp] < [relayed timestamp];
+	return [[other clipId] compare:[relayed clipId]] == NSOrderedAscending;
+}
+
 @implementation FlycutStore
 
 -(id) init
@@ -104,11 +142,61 @@
 	return [[[NSUserDefaults standardUserDefaults] valueForKey:@"removeDuplicates"] boolValue];
 }
 
+-(BOOL) mergesRelayedCopies
+{
+	id merges = [[NSUserDefaults standardUserDefaults] objectForKey:FlycutMergeRelayedCopies];
+	return merges ? [merges boolValue] : YES;
+}
+
+-(BOOL) holdsCopyRelayedAs:(FlycutClipping *)clipping
+{
+	if ( ![clipping relayed] || ![self mergesRelayedCopies] )
+		return NO;
+	for ( FlycutClipping *other in jcList )
+		if ( RelayedCopyYieldsTo(clipping, other) )
+			return YES;
+	return NO;
+}
+
+// The relayed copies among the clippings that another of them holds.
+-(NSIndexSet *) indexesOfRelayedCopiesIn:(NSArray *)clippings
+{
+	NSMutableIndexSet *copies = [NSMutableIndexSet indexSet];
+	if ( ![self mergesRelayedCopies] )
+		return copies;
+	[clippings enumerateObjectsUsingBlock:^(FlycutClipping *relayed, NSUInteger index, BOOL *stop) {
+		if ( ![relayed relayed] )
+			return;
+		for ( FlycutClipping *other in clippings )
+			if ( RelayedCopyYieldsTo(relayed, other) ) {
+				[copies addIndex:index];
+				return;
+			}
+	}];
+	return copies;
+}
+
+// A clipping that changed or arrived can make a relayed one redundant; it leaves the list as a hidden duplicate does.
+-(void) dropRelayedCopies
+{
+	NSIndexSet *copies = [self indexesOfRelayedCopiesIn:jcList];
+	if ( [copies count] == 0 )
+		return;
+	NSArray *dropped = [jcList objectsAtIndexes:copies];
+	[copies enumerateIndexesWithOptions:NSEnumerationReverse usingBlock:^(NSUInteger index, BOOL *stop) {
+		[jcList removeObjectAtIndex:index];
+		[self delegateDeleteClippingAtIndex:(int)index];
+	}];
+	[self persistDroppedClippings:dropped];
+}
+
 -(void) addClipping:(FlycutClipping*) clipping{
 	[self insertClipping:clipping atIndex:0];
 }
 
 -(void) insertClipping:(FlycutClipping*) clipping atIndex:(int) index{
+	if ( [self holdsCopyRelayedAs:clipping] )
+		return;
 	[self delegateBeginUpdates];
 
 	// Hiding duplicates is a display choice: the older copies leave this list but aren't deleted for other
@@ -151,6 +239,7 @@
 	[droppedClippings addObjectsFromArray:duplicateClippings];
 	[self persistDroppedClippings:droppedClippings];
 	[self.persistence store:self didSaveClipping:clipping];
+	[self dropRelayedCopies];
 
 	[self delegateEndUpdates];
 }
@@ -213,6 +302,7 @@ static BOOL ClippingOutranks(FlycutClipping *a, FlycutClipping *b)
 	[self delegateBeginUpdates];
 	[self.persistence store:self didSaveClipping:clipping];
 	[self delegateReloadClippingAtIndex:index];
+	[self dropRelayedCopies];
 	[self delegateEndUpdates];
 }
 
@@ -258,6 +348,11 @@ static BOOL ClippingOutranks(FlycutClipping *a, FlycutClipping *b)
 		}
 		[placed addObject:clipping];
 	}
+	NSIndexSet *relayedCopies = [self indexesOfRelayedCopiesIn:placed];
+	for ( FlycutClipping *clipping in [placed objectsAtIndexes:relayedCopies] )
+		if ( ![incoming objectForKey:[clipping clipId]] )
+			[droppedClippings addObject:clipping];
+	[placed removeObjectsAtIndexes:relayedCopies];
 
 	for ( int i = (int)[jcList count] ; i > 0 ; i-- )
 		[self delegateDeleteClippingAtIndex:(i-1)];

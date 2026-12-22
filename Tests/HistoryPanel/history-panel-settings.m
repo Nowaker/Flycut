@@ -4,6 +4,7 @@
 
 @interface HistoryPanel (SettingsHarness)
 - (void)chooseSelectedAndPaste:(BOOL)paste;
+- (void)selectRow:(NSInteger)row;
 @end
 
 @interface OffscreenHistoryPanel : HistoryPanel
@@ -138,6 +139,28 @@ static void CheckRemoval(HistoryPanel *panel, Fixtures *fixtures)
 	Check(fixtures.removed == fixtures.row, "enabled keyboard removal delivers the selected row for confirmation");
 }
 
+// Text recognized in an image arrives as a change to the selected row's clipping; the list reloads with the same
+// row selected, which changes no selection, and the preview must still show the text.
+static void CheckRecognizedTextRefresh(HistoryPanel *panel, Fixtures *fixtures)
+{
+	NSTextView *preview = [panel valueForKey:@"preview"];
+	NSSearchField *search = [panel valueForKey:@"searchField"];
+	search.stringValue = @"";
+	FlycutClipping *image = Clipping(@"[image: PNG, 2×2, 70 bytes]", FlycutCredentialNo);
+	image.contentsDescribeItems = YES;
+	fixtures.row = image;
+	[panel reloadClippings];
+	[panel selectRow:0];
+	Check([preview.string hasPrefix:@"[image: PNG"], "image row previews its description");
+	NSString *recognized = @"[image: PNG, 2×2, 70 bytes]\n\nImage transcription:\nfixture words";
+	image.contentsDescribeItems = NO;
+	image.contents = recognized;
+	image.hasRecognizedText = YES;
+	image.credentialState = FlycutCredentialNo;
+	[panel reloadClippings];
+	Check([preview.string hasPrefix:recognized], "the selected row's preview shows text recognized after it was drawn");
+}
+
 int main(void)
 {
 	@autoreleasepool {
@@ -155,6 +178,7 @@ int main(void)
 		CheckArchive(panel, fixtures);
 		[panel selectPrevious];
 		CheckRemoval(panel, fixtures);
+		CheckRecognizedTextRefresh(panel, fixtures);
 		[panel release];
 	}
 	if (!failures) puts("PASS: offscreen History archive, reveal, and removal preferences");

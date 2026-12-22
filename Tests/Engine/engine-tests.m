@@ -818,6 +818,222 @@ static void SyncClassesAndPurges(void)
 	CHECK([again ownLinesOf:@"put" id:otherId] == 0, "and the purged clipping stays gone");
 }
 
+// What a store reported to its persistence, by clipping id.
+@interface RecordingPersistence : NSObject <FlycutStorePersistence>
+@property (nonatomic, retain) NSMutableArray *saved, *removed, *dropped, *purged;
+@end
+@implementation RecordingPersistence
+@synthesize saved, removed, dropped, purged;
+-(instancetype) init
+{
+	self = [super init];
+	saved = [[NSMutableArray alloc] init]; removed = [[NSMutableArray alloc] init];
+	dropped = [[NSMutableArray alloc] init]; purged = [[NSMutableArray alloc] init];
+	return self;
+}
+- (void)store:(FlycutStore *)store didSaveClipping:(FlycutClipping *)clipping { [saved addObject:[clipping clipId]]; }
+- (void)store:(FlycutStore *)store didRemoveClippings:(NSArray *)clippings { [removed addObjectsFromArray:[clippings valueForKey:@"clipId"]]; }
+- (void)store:(FlycutStore *)store didDropClippings:(NSArray *)clippings { [dropped addObjectsFromArray:[clippings valueForKey:@"clipId"]]; }
+- (void)store:(FlycutStore *)store didPurgeClippings:(NSArray *)clippings { [purged addObjectsFromArray:[clippings valueForKey:@"clipId"]]; }
+- (void)storeDidClear:(FlycutStore *)store {}
+-(void) dealloc { [saved release]; [removed release]; [dropped release]; [purged release]; [super dealloc]; }
+@end
+
+static NSString *const kImageDescription = @"[image: PNG, 2×2, 70 bytes]";
+
+// An image copy; relayed ones also offer Universal Clipboard's empty marker flavor, as macOS gives them.
+static FlycutClipping *ImageCopy(NSString *clipId, NSString *png, NSInteger timestamp, double rank, BOOL relayed)
+{
+	FlycutClipping *clipping = [[[FlycutClipping alloc] initWithContents:kImageDescription withType:@"public.png" withDisplayLength:40
+													withAppLocalizedName:nil withAppBundleURL:nil withTimestamp:timestamp] autorelease];
+	NSMutableArray *item = [NSMutableArray arrayWithObject:@{@"t": @"public.png", @"b": png, @"n": @70}];
+	if ( relayed )
+		[item addObject:@{@"t": @"com.apple.is-remote-clipboard", @"b": @"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", @"n": @0}];
+	[clipping setItems:@[item]];
+	[clipping setContentsDescribeItems:YES];
+	[clipping setRelayed:relayed];
+	[clipping setClipId:clipId];
+	[clipping setRank:rank];
+	return clipping;
+}
+
+static FlycutClipping *TextCopy(NSString *clipId, NSString *text, NSInteger timestamp, double rank, BOOL relayed)
+{
+	FlycutClipping *clipping = [[[FlycutClipping alloc] initWithContents:text withType:@"public.utf8-plain-text" withDisplayLength:40
+													withAppLocalizedName:nil withAppBundleURL:nil withTimestamp:timestamp] autorelease];
+	[clipping setRelayed:relayed];
+	[clipping setClipId:clipId];
+	[clipping setRank:rank];
+	return clipping;
+}
+
+static NSArray *Ids(FlycutStore *store)
+{
+	return [[store allClippings] valueForKey:@"clipId"];
+}
+
+static void SetMergeRelayedCopies(id value)
+{
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	NSMutableDictionary *arguments = [[[defaults volatileDomainForName:NSArgumentDomain] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
+	if ( value )
+		[arguments setObject:value forKey:FlycutMergeRelayedCopies];
+	else
+		[arguments removeObjectForKey:FlycutMergeRelayedCopies];
+	[defaults removeVolatileDomainForName:NSArgumentDomain];
+	[defaults setVolatileDomain:arguments forName:NSArgumentDomain];
+}
+
+static void RelayedCopiesInStore(void)
+{
+	SECTION("Universal Clipboard copies: one entry, the copying machine's");
+	NSString *png = @"1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa";
+	NSString *otherPng = @"77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa";
+	NSString *recognized = [kImageDescription stringByAppendingString:@"\n\nImage transcription:\nfixture words"];
+	SetMergeRelayedCopies(nil);
+
+	// The copying machine's entry first, then the relayed copy from the pasteboard.
+	FlycutStore *store = [[[FlycutStore alloc] init] autorelease];
+	RecordingPersistence *persistence = [[[RecordingPersistence alloc] init] autorelease];
+	store.persistence = persistence;
+	CHECK([store mergesRelayedCopies], "merging is on without a saved preference");
+	[store addClipping:ImageCopy(@"ORIGINAL", png, 100, 0, NO)];
+	FlycutClipping *relayed = ImageCopy(@"RELAYED", png, 103, 0, YES);
+	CHECK([store holdsCopyRelayedAs:relayed], "the relayed image is recognized as the same copy, marker aside");
+	[store addClipping:relayed];
+	CHECK([Ids(store) isEqual:@[@"ORIGINAL"]] && ![persistence.saved containsObject:@"RELAYED"], "a relayed copy of a held clipping isn't recorded");
+
+	// The same copy arriving from the copying machine's log after this machine recorded the relayed one.
+	store = [[[FlycutStore alloc] init] autorelease];
+	persistence = [[[RecordingPersistence alloc] init] autorelease];
+	store.persistence = persistence;
+	[store addClipping:ImageCopy(@"RELAYED", png, 103, 0, YES)];
+	CHECK([Ids(store) isEqual:@[@"RELAYED"]], "a relayed copy nobody else recorded is kept (an iPhone's)");
+	[store placeClippings:@[ImageCopy(@"ORIGINAL", png, 100, -5, NO)]];
+	CHECK([Ids(store) isEqual:@[@"ORIGINAL"]], "the copying machine's entry replaces the relayed one, even ranked lower");
+	CHECK([persistence.dropped isEqual:@[@"RELAYED"]] && [persistence.removed count] == 0 && [persistence.purged count] == 0,
+		  "the relayed copy is dropped here only, not deleted or purged everywhere");
+
+	// Another machine's relayed copy arriving after the copying machine's entry.
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:ImageCopy(@"ORIGINAL", png, 100, 0, NO)];
+	[store placeClippings:@[ImageCopy(@"RELAYED", png, 104, 50, YES)]];
+	CHECK([Ids(store) isEqual:@[@"ORIGINAL"]], "another machine's relayed copy isn't placed, though ranked higher");
+
+	// The copy written back with its recognized text is relayed again, before and after the text reaches here.
+	store = [[[FlycutStore alloc] init] autorelease];
+	FlycutClipping *original = ImageCopy(@"ORIGINAL", png, 100, 0, NO);
+	[store addClipping:original];
+	FlycutClipping *echo = TextCopy(@"ECHO", recognized, 130, 0, YES);
+	[echo setItems:@[@[@{@"t": @"public.png", @"b": png, @"n": @70}, @{@"t": @"public.utf8-plain-text", @"b": otherPng, @"n": @60},
+						@{@"t": @"com.apple.is-remote-clipboard", @"b": png, @"n": @0}]]];
+	[store addClipping:echo];
+	CHECK([Ids(store) count] == 2, "the rewritten copy waits while the original has no text yet");
+	[original setContentsDescribeItems:NO];
+	[original setContents:recognized];
+	[original setHasRecognizedText:YES];
+	[store persistUpdatedClipping:original];
+	CHECK([Ids(store) isEqual:@[@"ORIGINAL"]], "the original's recognized text makes the rewritten copy the same copy");
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:ImageCopy(@"ORIGINAL", png, 100, 0, NO)];
+	FlycutClipping *recognizedOriginal = ImageCopy(@"ORIGINAL", png, 100, 0, NO);
+	[recognizedOriginal setContentsDescribeItems:NO];
+	[recognizedOriginal setContents:recognized];
+	[store placeClippings:@[recognizedOriginal]];
+	[store addClipping:[[echo retain] autorelease]];
+	CHECK([Ids(store) isEqual:@[@"ORIGINAL"]], "a rewritten copy relayed after the text arrived isn't recorded");
+
+	// Text copies, both orders.
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:TextCopy(@"TEXT", @"copied on the other Mac", 200, 0, NO)];
+	[store addClipping:TextCopy(@"TEXT-RELAYED", @"copied on the other Mac", 201, 0, YES)];
+	CHECK([Ids(store) isEqual:@[@"TEXT"]], "a relayed text copy isn't recorded twice");
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:TextCopy(@"TEXT-RELAYED", @"copied on the other Mac", 201, 0, YES)];
+	[store placeClippings:@[TextCopy(@"TEXT", @"copied on the other Mac", 200, 0, NO)]];
+	CHECK([Ids(store) isEqual:@[@"TEXT"]], "the copying machine's text replaces the relayed one");
+
+	// Two Macs both record an iPhone's copy: every machine keeps the earlier.
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:TextCopy(@"B-LATER", @"copied on an iPhone", 301, 0, YES)];
+	[store placeClippings:@[TextCopy(@"A-EARLIER", @"copied on an iPhone", 300, -1, YES)]];
+	CHECK([Ids(store) isEqual:@[@"A-EARLIER"]], "of two relayed copies the earlier stays");
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:TextCopy(@"A-EARLIER", @"copied on an iPhone", 300, 0, YES)];
+	[store placeClippings:@[TextCopy(@"B-LATER", @"copied on an iPhone", 301, 5, YES)]];
+	CHECK([Ids(store) isEqual:@[@"A-EARLIER"]], "on the other machine too");
+
+	// Not the same copy: other data, or copied long apart.
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:ImageCopy(@"ORIGINAL", png, 100, 0, NO)];
+	[store addClipping:ImageCopy(@"OTHER", otherPng, 101, 0, YES)];
+	[store addClipping:ImageCopy(@"LATER", png, 100 + FlycutRelayedCopySeconds + 1, 0, YES)];
+	CHECK([Ids(store) count] == 3, "other images and copies made far apart are kept");
+
+	// The switch.
+	SetMergeRelayedCopies(@NO);
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:ImageCopy(@"ORIGINAL", png, 100, 0, NO)];
+	[store addClipping:ImageCopy(@"RELAYED", png, 103, 0, YES)];
+	CHECK([Ids(store) count] == 2, "with merging off, relayed copies are recorded");
+	SetMergeRelayedCopies(nil);
+}
+
+static NSUInteger EntriesWithText(TestMachine *machine, NSString *text)
+{
+	NSUInteger count = 0;
+	for ( FlycutClipping *clipping in [machine.history allClippings] )
+		count += [[clipping contents] isEqualToString:text];
+	return count;
+}
+
+static void RelayedCopiesSync(void)
+{
+	SECTION("Universal Clipboard copies through folder sync, both arrival orders");
+	NSString *folder = ScratchPath(@"relayed-folder");
+	[[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+	FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:@"engine-tests-relayed-token-0001"] autorelease];
+	TestMachine *copier = [[[TestMachine alloc] initNamed:@"mac-copier" folder:folder crypto:crypto] autorelease];
+	TestMachine *nearby = [[[TestMachine alloc] initNamed:@"mac-nearby" folder:folder crypto:crypto] autorelease];
+	CHECK([copier.sync start] && [nearby.sync start] && PrepareLog(copier.sync) && PrepareLog(nearby.sync), "both machines start");
+	NSInteger now = (NSInteger)[[NSDate date] timeIntervalSince1970];
+
+	// The sync event arrives first: the pasteboard's relayed copy isn't recorded.
+	NSString *first = @"a note copied on mac-copier, synced before Universal Clipboard delivered it";
+	FlycutClipping *made = [copier copyText:first];
+	[nearby.sync poll];
+	CHECK([nearby has:[made clipId]], "mac-nearby has the copier's entry");
+	[nearby.history addClipping:TextCopy([[NSUUID UUID] UUIDString], first, now + 2, 0, YES)];
+	CHECK(EntriesWithText(nearby, first) == 1 && [nearby has:[made clipId]], "the relayed copy adds nothing");
+	CHECK([nearby ownLinesOf:@"put" id:nil] == 0, "and nothing is written to mac-nearby's log");
+
+	// The pasteboard comes first: mac-nearby records it, then the copier's entry replaces it on both machines.
+	NSString *second = @"a note Universal Clipboard delivered before its sync event";
+	FlycutClipping *relayed = TextCopy([[NSUUID UUID] UUIDString], second, now, 0, YES);
+	[nearby.history addClipping:relayed];
+	CHECK([nearby has:[relayed clipId]] && [[[nearby ownPutOf:[relayed clipId]] objectForKey:@"relayed"] isEqual:@YES],
+		  "mac-nearby records it, marked relayed in its put");
+	FlycutClipping *copied = [copier copyText:second];
+	[copier.sync poll];
+	CHECK(EntriesWithText(copier, second) == 1 && [copier has:[copied clipId]] && ![copier has:[relayed clipId]],
+		  "the copier keeps only its own entry");
+	[nearby.sync poll];
+	CHECK(EntriesWithText(nearby, second) == 1 && [nearby has:[copied clipId]] && ![nearby has:[relayed clipId]],
+		  "mac-nearby ends with the copier's entry only");
+	CHECK([nearby ownPutOf:[relayed clipId]] && [nearby ownLinesOf:@"del" id:nil] == 0 && [nearby ownLinesOf:@"purge" id:nil] == 0
+		  && [copier ownLinesOf:@"del" id:nil] == 0 && [copier ownLinesOf:@"purge" id:nil] == 0,
+		  "no machine's log loses or deletes anything");
+
+	// Restarting reads the same one entry back.
+	[nearby.sync stop];
+	TestMachine *again = [[[TestMachine alloc] initNamed:@"mac-nearby" folder:folder crypto:crypto] autorelease];
+	[again.history loadPersistedClippings:[again.db clippingsInList:FlycutHistoryListClippings withDisplayLength:40]];
+	CHECK([again.sync start] && PrepareLog(again.sync), "mac-nearby starts again");
+	CHECK(EntriesWithText(again, second) == 1 && [again has:[copied clipId]], "after a restart it still holds one entry");
+	CHECK([[again.db clippingsInList:FlycutHistoryListClippings withDisplayLength:40] count] == [[again.history allClippings] count],
+		  "the database holds what the list shows");
+}
+
 static NSDictionary *Ref(int list, FlycutClipping *clipping)
 {
 	return @{@"list": @(list), @"id": [clipping clipId], @"ts": @([clipping timestamp])};
@@ -998,6 +1214,8 @@ int main(int argc, const char *argv[])
 		LocalBlobDescriptor();
 		ClassPrecedence();
 		SyncClassesAndPurges();
+		RelayedCopiesInStore();
+		RelayedCopiesSync();
 		PersistedRewriteCheckpoint();
 		MirrorWaitsForApprovedSnapshot();
 		FirstExportAppliesPeerDeletions();

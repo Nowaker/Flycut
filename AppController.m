@@ -155,10 +155,11 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
         @0, @"textRecognitionLevel",
         DefaultTextRecognitionLanguages, @"textRecognitionLanguages",
         @YES, @"animateIconWhileRecognizing",
-		@NO, @"addRecognizedTextToClipboard",
+		@YES, @"addRecognizedTextToClipboard",
 		@YES, FlycutOfferArchiveSearch,
 		@YES, FlycutAllowCredentialReveal,
 		@YES, FlycutAllowRemoveEverywhere,
+		@YES, FlycutMergeRelayedCopies,
         nil]];
 
 	/* For testing, the ability to force initial values of the sync settings:
@@ -967,8 +968,9 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 			if ( [[tab identifier] isEqual:@"clock.arrow.circlepath"] )
 				pane = [tab view];
 	}
-	NSArray *titles = @[@"Offer server archive search", @"Allow temporary credential reveal", @"Enable Remove Everywhere"];
-	NSArray *keys = @[FlycutOfferArchiveSearch, FlycutAllowCredentialReveal, FlycutAllowRemoveEverywhere];
+	NSArray *titles = @[@"Offer server archive search", @"Allow temporary credential reveal", @"Enable Remove Everywhere",
+						@"Merge Universal Clipboard copies"];
+	NSArray *keys = @[FlycutOfferArchiveSearch, FlycutAllowCredentialReveal, FlycutAllowRemoveEverywhere, FlycutMergeRelayedCopies];
 	for ( NSUInteger i = 0; i < [keys count]; i++ ) {
 		NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(14 + (i % 2) * 236, i < 2 ? 23 : 5, 232, 18)] autorelease];
 		[button setButtonType:NSSwitchButton];
@@ -1628,7 +1630,9 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
                    DLog(@"Contents: Empty or skipped");
                } else {
                    // The clipping keeps only what the app copied; the rich formats go on the pasteboard alone.
-                   BOOL enriched = !ownWrite && [self richFormatsAllowedFor:contents] && [capture prepareRichFormats];
+                   // A Universal Clipboard copy is never written back (FlycutPasteboardCapture -relayed).
+                   BOOL relayed = [capture relayed];
+                   BOOL enriched = !ownWrite && !relayed && [self richFormatsAllowedFor:contents] && [capture prepareRichFormats];
                    if ( enriched )
                        contents = [capture richText] ?: contents;
                    // A plain-text copy is all in its contents; anything more is kept with it.
@@ -1642,13 +1646,13 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
                     NSData *image = items && !ownWrite && [self recognizesImageText] ? [capture recognizableImageData] : nil;
                     NSString *imageAddress = image ? [FlycutBlobStore addressOfData:image] : nil;
                     NSDictionary *video = !ownWrite && !imageAddress ? [capture recognizableVideoInStoredItems:items] : nil;
-                   BOOL rewritable = [capture rewritableWithoutLoss];
+                   BOOL rewritable = !relayed && [capture rewritableWithoutLoss];
                    // Dispatch back to main queue to safely modify the clipping store and update UI.
                    // jcList (NSMutableArray) is not thread-safe, and concurrent access from this
                    // background queue and the main thread (e.g. showing the bezel) causes crashes.
                    dispatch_async(dispatch_get_main_queue(), ^{
                        if ( ! [pbCount isEqualTo:pbBlockCount] ) {
-                           BOOL added = [flycutOperator addClipping:contents ofType:type items:items contentsDescribeItems:described fromApp:[currRunningApp localizedName] withAppBundleURL:currRunningApp.bundleURL.path target:self clippingAddedSelector:@selector(updateMenu)];
+                           BOOL added = [flycutOperator addClipping:contents ofType:type items:items contentsDescribeItems:described relayed:relayed fromApp:[currRunningApp localizedName] withAppBundleURL:currRunningApp.bundleURL.path target:self clippingAddedSelector:@selector(updateMenu)];
                             if ( added && imageAddress )
                                 [self recognizeTextInImageAt:imageAddress ofClipping:[flycutOperator clippingAtStackPosition] copiedAtChangeCount:capturedCount rewritable:rewritable];
                             else if ( added && video && [jcPasteboard changeCount] == capturedCount ) {

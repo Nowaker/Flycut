@@ -8,7 +8,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-$HOME/Applications/Xcode-26.3.app/Contents
 mkdir -p tmp
 scratch=$(mktemp -d "$PWD/tmp/ocr-history.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir -m 700 "$scratch/image-history" "$scratch/mov-history" "$scratch/mp4-history"
+mkdir -m 700 "$scratch/image-history" "$scratch/relayed-history" "$scratch/mov-history" "$scratch/mp4-history"
 identity="net.flycut.ocr-history-qa.$(uuidgen)"
 
 build_settings=(-configuration Debug -sdk macosx -disableAutomaticPackageResolution
@@ -34,5 +34,6 @@ render_frame 'Second frame' "$scratch/frame-1.png"
 
 fixture="$app/Contents/MacOS/FlycutOCRHistoryQA"
 "$fixture" "$scratch/image-history" < "$scratch/frame-0.png"
+"$fixture" "$scratch/relayed-history" relayed < "$scratch/frame-0.png"
 "$fixture" "$scratch/mov-history" "$ffmpeg" com.apple.quicktime-movie < "$scratch/text.mov"
 "$fixture" "$scratch/mp4-history" "$ffmpeg" public.mpeg-4 < "$scratch/text.mp4"

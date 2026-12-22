@@ -50,7 +50,7 @@ static BOOL ExcludesInlineMovie(NSString *type)
 	return IsPrivacyMarkerType(type) || TypeConformsTo(type, @"public.url") || TypeConformsTo(type, @"public.file-url")
 		|| [@[@"PasswordPboardType", @"com.agilebits.onepassword", @"NSURLPboardType", @"NSFilenamesPboardType",
 			  @"NSFilesPromisePboardType", @"com.apple.pasteboard.promised-file-url",
-			  @"com.apple.pasteboard.promised-file-content-type", @"com.apple.is-remote-clipboard"] containsObject:type];
+			  @"com.apple.pasteboard.promised-file-content-type", FlycutUniversalClipboardMarkerType] containsObject:type];
 }
 
 // "PNG", "JPEG", "MPEG-4 movie" rather than a reverse-DNS identifier.
@@ -481,6 +481,11 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 		video = representation;
 	}
 	return video;
+}
+
+-(BOOL) relayed
+{
+	return [types containsObject:FlycutUniversalClipboardMarkerType];
 }
 
 -(BOOL) rewritableWithoutLoss

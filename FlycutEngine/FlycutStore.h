@@ -13,6 +13,15 @@
 #import <Foundation/Foundation.h>
 #import "FlycutClipping.h"
 
+// Universal Clipboard hands a copy made on one device to the Macs nearby. A Mac that records it there and syncs
+// with the one it was made on would show it twice, so with this preference on (the default) a relayed copy leaves
+// the list when the list holds the same copy from the machine that made it, or the same relayed copy recorded
+// first. The same copy: the same data (Universal Clipboard's marker aside) or the same text, copied within
+// FlycutRelayedCopySeconds of each other. The relayed copy leaves this machine's list and database only; no
+// machine's log changes, and every machine leaves out the same one.
+extern NSString *const FlycutMergeRelayedCopies;	// "mergeUniversalClipboardCopies"
+extern const NSInteger FlycutRelayedCopySeconds;
+
 @protocol FlycutStoreDelegate <NSObject>
 @optional
 - (void)beginUpdates; // allow multiple insert/delete of rows and sections to be animated simultaneously. Nestable
@@ -105,6 +114,9 @@ typedef NS_ENUM(int, FlycutHistoryList) {
 -(int) indexOfClippingIdenticalTo:(FlycutClipping*) clipping;
 -(int) indexOfClipping:(NSString *)clipping ofType:(NSString *)type fromAppLocalizedName:(NSString *)appLocalizedName fromAppBundleURL:(NSString *)bundleURL atTimestamp:(int) timestamp;
 -(bool) removeDuplicates;
+-(BOOL) mergesRelayedCopies;
+// Whether the clipping is a relayed copy of one the list already holds (FlycutMergeRelayedCopies).
+-(BOOL) holdsCopyRelayedAs:(FlycutClipping *)clipping;
 
 // Add a clipping
 -(bool) addClipping:(NSString *)clipping ofType:(NSString *)type fromAppLocalizedName:(NSString *)appLocalizedName fromAppBundleURL:(NSString *)bundleURL atTimestamp:(NSInteger) timestamp;

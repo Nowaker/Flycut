@@ -17,6 +17,9 @@ typedef NS_ENUM(int, FlycutCredentialState) {
 	FlycutCredentialYes,
 };
 
+// The empty flavor macOS adds to a copy Universal Clipboard brought from another device.
+extern NSString *const FlycutUniversalClipboardMarkerType;
+
 @interface FlycutClipping : NSObject {
 // What must a clipping hold?
 // The text
@@ -46,6 +49,7 @@ typedef NS_ENUM(int, FlycutCredentialState) {
     NSArray * clipItems;
     BOOL clipContentsDescribeItems;
     BOOL clipHasRecognizedText;
+    BOOL clipRelayed;
 }
 
 // The pasteboard items the clipping was copied with, each an array of representations
@@ -58,6 +62,8 @@ typedef NS_ENUM(int, FlycutCredentialState) {
 // The contents describe the items ("[image: PNG, 1920×1080, 1.2 MB]") because they have no text.
 @property (nonatomic, assign) BOOL contentsDescribeItems;
 @property (nonatomic, assign) BOOL hasRecognizedText;
+// Copied on another device and handed over by Universal Clipboard (the copy offered com.apple.is-remote-clipboard).
+@property (nonatomic, assign) BOOL relayed;
 
 // Identifies the items' data: equal for two copies of the same data, empty without items.
 -(NSString *) itemsFingerprint;

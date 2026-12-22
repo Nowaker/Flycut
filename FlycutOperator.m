@@ -1300,6 +1300,11 @@
 
 -(bool)addClipping:(NSString*)contents ofType:(NSString*)type items:(NSArray *)items contentsDescribeItems:(BOOL)described fromApp:(NSString *)appName withAppBundleURL:(NSString *)bundleURL target:(id)selectorTarget clippingAddedSelector:(SEL)clippingAddedSelector
 {
+	return [self addClipping:contents ofType:type items:items contentsDescribeItems:described relayed:NO fromApp:appName withAppBundleURL:bundleURL target:selectorTarget clippingAddedSelector:clippingAddedSelector];
+}
+
+-(bool)addClipping:(NSString*)contents ofType:(NSString*)type items:(NSArray *)items contentsDescribeItems:(BOOL)described relayed:(BOOL)relayed fromApp:(NSString *)appName withAppBundleURL:(NSString *)bundleURL target:(id)selectorTarget clippingAddedSelector:(SEL)clippingAddedSelector
+{
 	if ( [contents length] == 0 )
 		return NO;
 	FlycutClipping *clipping = [[[FlycutClipping alloc] initWithContents:contents
@@ -1310,8 +1315,11 @@
 														   withTimestamp:[[NSDate date] timeIntervalSince1970]] autorelease];
 	[clipping setItems:items];
 	[clipping setContentsDescribeItems:described];
+	[clipping setRelayed:relayed];
 	FlycutClipping *top = [clippingStore jcListCount] > 0 ? [clippingStore clippingAtPosition:0] : nil;
 	if ( top && [top isEqual:clipping] && [[top itemsFingerprint] isEqualToString:[clipping itemsFingerprint]] )
+		return NO;
+	if ( [clippingStore holdsCopyRelayedAs:clipping] )
 		return NO;
 
 	[clippingStore addClipping:clipping];

@@ -37,6 +37,9 @@
 @property (nonatomic, readonly) NSString *primaryType;
 // Nothing but plain text in one item; such a clipping needs no stored items.
 @property (nonatomic, readonly) BOOL onlyPlainText;
+// Universal Clipboard brought the copy from another device (it offers com.apple.is-remote-clipboard). Such a copy
+// is never written back: the write would be relayed to the device it came from and replace its clipboard there.
+@property (nonatomic, readonly) BOOL relayed;
 
 // Stores the data and returns the items in FlycutClipping's form, or nil if any of it can't be stored.
 -(NSArray *) clippingItemsStoredIn:(FlycutBlobStore *)store;

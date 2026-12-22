@@ -30,13 +30,15 @@ static NSString *const QACaption = @"Synthetic caption";
 typedef struct {
 	NSString *mediaType;
 	NSData *media;
+	BOOL relayed;	// offered as Universal Clipboard delivers another device's copy
 } QAInput;
 
 static NSPasteboardItem *QAItem(QAInput input)
 {
 	NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
 	QARequire([item setString:QACaption forType:NSPasteboardTypeString]
-		&& [item setData:input.media forType:input.mediaType], "could not create synthetic copy");
+		&& [item setData:input.media forType:input.mediaType]
+		&& (!input.relayed || [item setData:[NSData data] forType:@"com.apple.is-remote-clipboard"]), "could not create synthetic copy");
 	return item;
 }
 
@@ -108,6 +110,7 @@ static void QARejectVideoSources(NSPasteboard *board, FlycutBlobStore *store, QA
 	pbCount = [[NSNumber alloc] initWithInteger:changeCount];
 	FlycutPasteboardCapture *source = [FlycutPasteboardCapture captureFromPasteboardNamed:[jcPasteboard name] sizeLimit:64ULL << 20];
 	QARequire(source.rewritableWithoutLoss && [source.text isEqualToString:QACaption], "source must retain the original caption and flavors");
+	QARequire(source.relayed == input.relayed, "capture must tell a Universal Clipboard copy");
 	if (image)
 		QARequire([source.recognizableImageData isEqualToData:input.media], "source must have a rewritable PNG");
 
@@ -129,6 +132,7 @@ static void QARejectVideoSources(NSPasteboard *board, FlycutBlobStore *store, QA
 	QARequire(result.hasRecognizedText && [result.contents isEqualToString:expected],
 		"fresh history connection did not find the exact transcription");
 	QARequire([result.items isEqual:initial.items] && result.items.count == 1, "persisted representation references changed");
+	QARequire(result.relayed == input.relayed, "the row records whether Universal Clipboard delivered it");
 	NSMutableDictionary *stored = [NSMutableDictionary dictionary];
 	for (NSDictionary *representation in result.items.firstObject) {
 		NSData *data = [[flycutOperator blobStore] dataAtAddress:representation[@"b"]];
@@ -137,8 +141,13 @@ static void QARejectVideoSources(NSPasteboard *board, FlycutBlobStore *store, QA
 	}
 	QARequire([stored[NSPasteboardTypeString] isEqualToData:[QACaption dataUsingEncoding:NSUTF8StringEncoding]]
 		&& [stored[input.mediaType] isEqualToData:input.media], "persisted caption or original media bytes changed");
-	QARequire([jcPasteboard changeCount] == changeCount && [[jcPasteboard stringForType:NSPasteboardTypeString] isEqualToString:QACaption]
-		&& [[jcPasteboard dataForType:input.mediaType] isEqualToData:input.media], "OCR rewrote the source pasteboard");
+	// The image's text goes on the clipboard next to it (addRecognizedTextToClipboard is on by default), except for
+	// a Universal Clipboard copy, which is never written back; video never changes the clipboard.
+	BOOL rewritten = image && !input.relayed;
+	NSString *clipboardText = rewritten ? expected : QACaption;
+	QARequire(([jcPasteboard changeCount] != changeCount) == rewritten && [[jcPasteboard stringForType:NSPasteboardTypeString] isEqualToString:clipboardText]
+		&& [[jcPasteboard dataForType:input.mediaType] isEqualToData:input.media],
+		rewritten ? "OCR did not offer the text next to the unchanged image" : "OCR rewrote the source pasteboard");
 	if (!image)
 		QARejectVideoSources(jcPasteboard, [flycutOperator blobStore], input);
 	[jcPasteboard releaseGlobally];
@@ -148,7 +157,8 @@ static void QARejectVideoSources(NSPasteboard *board, FlycutBlobStore *store, QA
 int FlycutRunOCRHistoryQA(int argc, char *argv[])
 {
 	@autoreleasepool {
-		QARequire(argc == 2 || argc == 4, "expected private scratch directory [absolute FFmpeg path and movie type]");
+		BOOL relayed = argc == 3 && strcmp(argv[2], "relayed") == 0;
+		QARequire(argc == 2 || argc == 4 || relayed, "expected private scratch directory [relayed | absolute FFmpeg path and movie type]");
 		NSString *directory = [NSString stringWithUTF8String:argv[1]];
 		struct stat info;
 		QARequire(directory.isAbsolutePath && lstat(directory.fileSystemRepresentation, &info) == 0 && S_ISDIR(info.st_mode)
@@ -171,9 +181,10 @@ int FlycutRunOCRHistoryQA(int argc, char *argv[])
 		NSData *media = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
 		QARequire(media.length != 0, "missing synthetic media on stdin");
 		FlycutOCRHistoryQA *fixture = [[FlycutOCRHistoryQA alloc] init];
-		[fixture exerciseOCRHistoryIn:directory input:(QAInput){type, media}];
+		[fixture exerciseOCRHistoryIn:directory input:(QAInput){type, media, relayed}];
 		[fixture release];
-		printf("PASS %s: named capture, real OCR, SQLite reload, original media and no source rewrite%s\n", type.UTF8String,
+		printf("PASS %s%s: named capture, real OCR, SQLite reload, original media, %s%s\n", type.UTF8String, relayed ? " (Universal Clipboard)" : "",
+			argc == 4 || relayed ? "no source rewrite" : "text offered next to the image",
 			argc == 4 ? "; file URL and dropped privacy marker rejected" : "");
 		return 0;
 	}
