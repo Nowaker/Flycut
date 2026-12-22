@@ -55,6 +55,9 @@ Classes:
 	// Modification to original UKPrefsPanel suggested by OpenSword Pixen's code
 -(void)			resizeToFit: (NSBox *)box;
 
+	// Adds the views, in two columns, in new rows below everything a pane's box already shows; the pane grows by them.
++(void)			addRowsOfViews: (NSArray *)views belowBox: (NSBox *)box;
+
 // You don't have to care about these:
 -(void)	mapTabsToToolbar;
 -(IBAction)	changePanes: (id)sender;

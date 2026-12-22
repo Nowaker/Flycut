@@ -974,14 +974,16 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 	NSArray *keys = @[FlycutOfferArchiveSearch, FlycutAllowCredentialReveal, FlycutAllowRemoveEverywhere, FlycutMergeRelayedCopies,
 					  FlycutShowCredentialStart];
 	[[FlycutCredentialClassifier sharedClassifier] setShowsCredentialStart:[[NSUserDefaults standardUserDefaults] boolForKey:FlycutShowCredentialStart]];
+	NSMutableArray *switches = [NSMutableArray array];
 	for ( NSUInteger i = 0; i < [keys count]; i++ ) {
-		NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(14 + (i % 2) * 236, i < 2 ? 23 : 5, 232, 18)] autorelease];
+		NSButton *button = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
 		[button setButtonType:NSSwitchButton];
 		[button setTitle:[titles objectAtIndex:i]];
 		[button setIdentifier:[keys objectAtIndex:i]];
 		[self setBinding:@"value" forKey:[keys objectAtIndex:i] andOrAction:@selector(historyFeaturePreferenceChanged:) on:button];
-		[pane addSubview:button];
+		[switches addObject:button];
 	}
+	[UKPrefsPanel addRowsOfViews:switches belowBox:[[pane subviews] firstObject]];
 }
 
 -(IBAction) historyFeaturePreferenceChanged:(NSButton *)sender

@@ -296,6 +296,21 @@ a click.
 	}
 }
 
++(void) addRowsOfViews:(NSArray *)views belowBox:(NSBox *)box
+{
+	const CGFloat rowHeight = 20, margin = 12, left = 14, columnWidth = 236;
+	NSUInteger rows = ([views count] + 1) / 2;
+	CGFloat added = rows * rowHeight + margin;
+	NSArray *shown = [[[[box contentView] subviews] copy] autorelease];
+	[box setFrameSize:NSMakeSize([box frame].size.width, [box frame].size.height + added)];
+	for ( NSView *view in shown )
+		[view setFrameOrigin:NSMakePoint([view frame].origin.x, [view frame].origin.y + added)];
+	[views enumerateObjectsUsingBlock:^(NSView *view, NSUInteger index, BOOL *stop) {
+		[view setFrame:NSMakeRect(left + (index % 2) * columnWidth, margin + (rows - 1 - index / 2) * rowHeight, columnWidth - 4, 18)];
+		[[box contentView] addSubview:view];
+	}];
+}
+
 -(void) resizeToFit:(NSBox *)box
 {
 	float sizeDifference = [box frame].size.height - [[[tabView window] contentView] frame].size.height;
