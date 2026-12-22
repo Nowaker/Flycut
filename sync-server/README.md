@@ -190,6 +190,14 @@ offers the equal copies (one choice) and each containing text. Every choice star
 machine filter, favorites, image previews and each clipping's formats to download. Duplicates are not
 hidden there: every copy is its own clipping.
 
+The exception is a copy Universal Clipboard handed to another Mac, which that Mac recorded too. The list, the
+search and the archive search show the pair once, as the entry of the machine the copy was made on, by the
+rule the Macs use: the relayed put (`"relayed": true`, or the `com.apple.is-remote-clipboard` flavor in its
+items) holds the same data without that flavor, or the same text without a leading byte order mark, and was
+copied within 300 seconds. A relayed copy nobody else recorded, such as an iPhone's, is listed. No log
+changes. Removing or reclassifying the listed entry covers the copies hidden behind it, on the page and on the
+Macs. Run with `-merge-universal-clipboard=false` to list every copy.
+
 Credentials stay masked: the list and the detail never carry their text and search doesn't look inside
 it. A masked credential shows its kind, length and static start, worked out on the server with the
 credential rules (`credential-rules.json`, a copy of `FlycutEngine/credential-rules.json`): a token's fixed

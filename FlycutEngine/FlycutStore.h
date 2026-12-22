@@ -18,9 +18,10 @@
 // the list when the list holds the same copy from the machine that made it, or the same relayed copy recorded
 // first. The same copy: the same data (Universal Clipboard's marker aside) or the same text, copied within
 // FlycutRelayedCopySeconds of each other. The relayed copy leaves this machine's list and database only; no
-// machine's log changes, and every machine leaves out the same one.
+// machine's log changes, and every machine leaves out the same one. Removing or reclassifying the clipping that
+// stays covers the copies hidden for it (FlycutFolderSync).
 extern NSString *const FlycutMergeRelayedCopies;	// "mergeUniversalClipboardCopies"
-extern const NSInteger FlycutRelayedCopySeconds;
+enum { FlycutRelayedCopySeconds = 300 };	// long enough for an image to be read and the text relayed again
 
 @protocol FlycutStoreDelegate <NSObject>
 @optional
@@ -54,6 +55,8 @@ typedef NS_ENUM(int, FlycutHistoryList) {
 @optional
 // Removed by local retention (remember limit, age) or hidden as a duplicate of an equal clipping, rather than by the user.
 - (void)store:(FlycutStore*)store didDropClippings:(NSArray*)clippings;
+// A relayed copy left the list, or was kept out of it, for the clipping it is a copy of (FlycutMergeRelayedCopies).
+- (void)store:(FlycutStore*)store didHideClipping:(FlycutClipping*)copy relayedFrom:(FlycutClipping*)kept;
 // Removed by the user everywhere (a sync shares it as a purge); without this, didRemoveClippings.
 - (void)store:(FlycutStore*)store didPurgeClippings:(NSArray*)clippings;
 @end

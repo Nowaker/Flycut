@@ -226,6 +226,8 @@ func (e *relatedEqual) add(c *webClipping) {
 
 // related finds the live clippings equal to the target (same content id, other than the target itself) and
 // the text clippings containing it, one group per text. With texts false, credential groups come without text.
+// The clients (texts true) also hear of hidden relayed copies, which they may still list; the page covers them
+// itself when it removes or reclassifies the clipping shown.
 func (index *webIndex) related(target *webClipping, text string, texts bool) relatedAnswer {
 	answer := relatedAnswer{Equal: relatedEqual{Clippings: []equalClipping{}}, Containing: []relatedGroup{}}
 	trimmed := trimWhiteSpace(text)
@@ -241,7 +243,7 @@ func (index *webIndex) related(target *webClipping, text string, texts bool) rel
 	}
 	cid := answer.Target.CID
 	for _, c := range index.byCID[cid] {
-		if target == nil || c.List != target.List || c.ID != target.ID {
+		if (texts || !c.hidden) && (target == nil || c.List != target.List || c.ID != target.ID) {
 			answer.Equal.add(c)
 		}
 	}
@@ -251,7 +253,11 @@ func (index *webIndex) related(target *webClipping, text string, texts bool) rel
 		return answer
 	}
 	groups := map[string]*relatedGroup{}
-	for _, list := range index.lists {
+	lists := index.lists[:]
+	if texts {
+		lists = append(append([][]*webClipping{}, lists...), index.hidden[:]...)
+	}
+	for _, list := range lists {
 		for _, c := range list {
 			if c.Described || c.cid == cid || !strings.Contains(c.trimmed, trimmed) {
 				continue
@@ -380,14 +386,30 @@ func (a *webApp) serveClassify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `send {"cids": [...], "cls": "credential" or "plain"}`, http.StatusBadRequest)
 		return
 	}
+	index, err := a.currentIndex()
+	if err != nil {
+		http.Error(w, "cannot read the logs", http.StatusInternalServerError)
+		return
+	}
 	at := time.Now().UnixMilli()
 	events := []map[string]any{}
 	seen := map[string]bool{}
+	cids := body.CIDs
 	for _, cid := range body.CIDs {
 		if !cidName.MatchString(cid) {
 			http.Error(w, "bad content id", http.StatusBadRequest)
 			return
 		}
+		// A hidden copy's text can differ: a byte order mark, or an image read a little differently.
+		for _, c := range index.byCID[cid] {
+			for _, copied := range c.copies {
+				if copied.cid != "" {
+					cids = append(cids, copied.cid)
+				}
+			}
+		}
+	}
+	for _, cid := range cids {
 		if !seen[cid] {
 			seen[cid] = true
 			events = append(events, map[string]any{"v": 1, "op": "class", "cid": cid, "cls": body.Cls, "at": at, "m": webMachine})
@@ -421,7 +443,15 @@ func (a *webApp) servePurge(w http.ResponseWriter, r *http.Request) {
 	events := []map[string]any{}
 	var ids []string
 	seen := map[string]bool{}
+	refs := body.Clippings
 	for _, ref := range body.Clippings {
+		if c := index.byKey[clipKey(ref.List, ref.ID)]; c != nil {
+			for _, copied := range c.copies {
+				refs = append(refs, clipRef{ID: copied.ID, List: copied.List})
+			}
+		}
+	}
+	for _, ref := range refs {
 		key := clipKey(ref.List, ref.ID)
 		if ref.ID == "" || (ref.List != 0 && ref.List != 1) {
 			http.Error(w, "bad clipping", http.StatusBadRequest)

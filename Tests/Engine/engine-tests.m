@@ -283,11 +283,12 @@ static void StaticStarts(void)
 		for ( NSDictionary *rule in [config objectForKey:@"rules"] )
 			for ( NSString *keyword in [rule objectForKey:@"keywords"] )
 				[keywords appendFormat:@"%@ = x\n", keyword];
-	NSDate *began = [NSDate date];
+	// CPU time, with room for a slow core: a rule that backtracks out of hand passes it by far, a busy machine doesn't.
+	uint64_t began = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
 	CHECK(![detector isCredential:keywords], "keywords alone aren't a credential");
-	NSTimeInterval seconds = -[began timeIntervalSinceNow];
+	double seconds = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began) / 1e9;
 	printf("   every rule on %lu KB holding every keyword: %.0f ms\n", (unsigned long)[keywords length] / 1024, seconds * 1000);
-	CHECK(seconds < 2, "every rule on a clipping holding every keyword takes %.1f s", seconds);
+	CHECK(seconds < 10, "every rule on a clipping holding every keyword takes %.1f s", seconds);
 }
 
 // One machine taking part in a folder sync, with its own database, lists and classifier.
@@ -933,14 +934,14 @@ static NSArray *Ids(FlycutStore *store)
 	return [[store allClippings] valueForKey:@"clipId"];
 }
 
-static void SetMergeRelayedCopies(id value)
+static void SetArgumentDefault(NSString *key, id value)
 {
 	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
 	NSMutableDictionary *arguments = [[[defaults volatileDomainForName:NSArgumentDomain] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
 	if ( value )
-		[arguments setObject:value forKey:FlycutMergeRelayedCopies];
+		[arguments setObject:value forKey:key];
 	else
-		[arguments removeObjectForKey:FlycutMergeRelayedCopies];
+		[arguments removeObjectForKey:key];
 	[defaults removeVolatileDomainForName:NSArgumentDomain];
 	[defaults setVolatileDomain:arguments forName:NSArgumentDomain];
 }
@@ -951,7 +952,7 @@ static void RelayedCopiesInStore(void)
 	NSString *png = @"1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa";
 	NSString *otherPng = @"77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa";
 	NSString *recognized = [kImageDescription stringByAppendingString:@"\n\nImage transcription:\nfixture words"];
-	SetMergeRelayedCopies(nil);
+	SetArgumentDefault(FlycutMergeRelayedCopies, nil);
 
 	// The copying machine's entry first, then the relayed copy from the pasteboard.
 	FlycutStore *store = [[[FlycutStore alloc] init] autorelease];
@@ -1019,6 +1020,18 @@ static void RelayedCopiesInStore(void)
 	[store placeClippings:@[TextCopy(@"TEXT-BOM", @"\uFEFFcopied on the other Mac", 201, 5, YES)]];
 	CHECK([Ids(store) isEqual:@[@"TEXT"]], "a relayed copy carrying a leading byte order mark is the same copy");
 
+	// With duplicates hidden, as a user can set it, a relayed copy ranked higher must not win as the newest duplicate.
+	SetArgumentDefault(@"removeDuplicates", @YES);
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:TextCopy(@"TEXT", @"copied on the other Mac", 200, 0, NO)];
+	[store placeClippings:@[TextCopy(@"TEXT-RELAYED", @"copied on the other Mac", 201, 1e12, YES)]];
+	CHECK([Ids(store) isEqual:@[@"TEXT"]], "hiding duplicates keeps the copying machine's text, not the higher-ranked relayed one");
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:TextCopy(@"TEXT-RELAYED", @"copied on the other Mac", 201, 0, YES)];
+	[store addClipping:TextCopy(@"TEXT", @"copied on the other Mac", 202, 0, NO)];
+	CHECK([Ids(store) isEqual:@[@"TEXT"]], "and an own copy replaces the relayed one");
+	SetArgumentDefault(@"removeDuplicates", nil);
+
 	// Two Macs both record an iPhone's copy: every machine keeps the earlier.
 	store = [[[FlycutStore alloc] init] autorelease];
 	[store addClipping:TextCopy(@"B-LATER", @"copied on an iPhone", 301, 0, YES)];
@@ -1036,13 +1049,18 @@ static void RelayedCopiesInStore(void)
 	[store addClipping:ImageCopy(@"LATER", png, 100 + FlycutRelayedCopySeconds + 1, 0, YES)];
 	CHECK([Ids(store) count] == 3, "other images and copies made far apart are kept");
 
+	// Nor one near only to a hidden copy: chained, copies would reach ever further from what is shown.
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store placeClippings:@[ImageCopy(@"ORIGINAL", png, 1000, 1, NO), ImageCopy(@"RELAYED", png, 1003, 2, YES), ImageCopy(@"CHAINED", png, 1301, 3, YES)]];
+	CHECK(([Ids(store) isEqual:@[@"CHAINED", @"ORIGINAL"]]), "a copy within reach of the hidden copy only is kept");
+
 	// The switch.
-	SetMergeRelayedCopies(@NO);
+	SetArgumentDefault(FlycutMergeRelayedCopies, @NO);
 	store = [[[FlycutStore alloc] init] autorelease];
 	[store addClipping:ImageCopy(@"ORIGINAL", png, 100, 0, NO)];
 	[store addClipping:ImageCopy(@"RELAYED", png, 103, 0, YES)];
 	CHECK([Ids(store) count] == 2, "with merging off, relayed copies are recorded");
-	SetMergeRelayedCopies(nil);
+	SetArgumentDefault(FlycutMergeRelayedCopies, nil);
 }
 
 static NSUInteger EntriesWithText(TestMachine *machine, NSString *text)
@@ -1089,6 +1107,58 @@ static void RelayedCopiesSync(void)
 	CHECK([nearby ownPutOf:[relayed clipId]] && [nearby ownLinesOf:@"del" id:nil] == 0 && [nearby ownLinesOf:@"purge" id:nil] == 0
 		  && [copier ownLinesOf:@"del" id:nil] == 0 && [copier ownLinesOf:@"purge" id:nil] == 0,
 		  "no machine's log loses or deletes anything");
+
+	// Removing or reclassifying the entry covers the relayed copy it hides, whatever machine wrote it.
+	NSString *third = @"a note removed after its relayed copy was hidden";
+	FlycutClipping *thirdRelayed = TextCopy([[NSUUID UUID] UUIDString], [@"\uFEFF" stringByAppendingString:third], now, 0, YES);
+	[nearby.history addClipping:thirdRelayed];
+	FlycutClipping *thirdCopied = [copier copyText:third];
+	[copier.sync poll];
+	[nearby.sync poll];
+	CHECK(EntriesWithText(copier, third) == 1 && ![copier has:[thirdRelayed clipId]] && ![nearby has:[thirdRelayed clipId]], "the relayed copy with a byte order mark is hidden on both");
+	[copier.sync classifyContentIds:@[[crypto contentIdOfText:third]] as:FlycutCredentialClassCredential];
+	CHECK(PrepareLog(nearby.sync), "mac-nearby applies the class");
+	CHECK([[nearby ownPutOf:[thirdRelayed clipId]] objectForKey:@"enc"] && ![[nearby ownPutOf:[thirdRelayed clipId]] objectForKey:@"contents"],
+		  "and seals its own line of the hidden copy");
+	[copier.sync purgeEntries:@[@{@"list": @0, @"id": [thirdCopied clipId]}]];
+	CHECK([copier ownLinesOf:@"purge" id:[thirdRelayed clipId]] == 1, "removing the entry purges the hidden copy too");
+	CHECK(PrepareLog(nearby.sync), "mac-nearby applies the purges");
+	CHECK(![nearby ownPutOf:[thirdRelayed clipId]] && ![nearby has:[thirdCopied clipId]] && ![nearby has:[thirdRelayed clipId]],
+		  "nothing of it is left in mac-nearby's log or list");
+
+	// An image both machines read, a little differently: one copy, two texts, and a third copy relayed from the second.
+	NSString *png = @"1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa";
+	FlycutClipping *image = ImageCopy(@"READ-ORIGINAL", png, now, 0, NO), *copy = ImageCopy(@"READ-COPY", png, now + 2, 5, YES);
+	FlycutClipping *later = ImageCopy(@"READ-LATER", png, now + 4, 6, YES);
+	for ( FlycutClipping *clipping in @[image, copy, later] ) {
+		[clipping setContentsDescribeItems:NO];
+		[clipping setContents:[@"text read as " stringByAppendingString:[clipping clipId]]];
+	}
+	[copier.history placeClippings:@[copy]];
+	[copier.history placeClippings:@[later]];
+	[copier.history addClipping:image];
+	CHECK([copier has:@"READ-ORIGINAL"] && ![copier has:@"READ-COPY"] && ![copier has:@"READ-LATER"], "one entry for the image");
+	[copier.sync classifyContentIds:@[[crypto contentIdOfText:[image contents]]] as:FlycutCredentialClassCredential];
+	CHECK([copier.classifier isCredentialText:[copy contents]] && [copier.classifier isCredentialText:[later contents]],
+		  "marking it a credential covers what the other machines read, through a copy of a copy");
+	// The same image relayed again more than FlycutRelayedCopySeconds later is another copy, and stays.
+	[copier.history addClipping:ImageCopy(@"READ-LOOKALIKE", png, now + 2 * FlycutRelayedCopySeconds, 0, YES)];
+	NSMutableSet *others = [NSMutableSet setWithArray:Ids(copier.history)];
+	[others removeObject:@"READ-ORIGINAL"];
+	NSUInteger purgesBefore = [copier ownLinesOf:@"purge" id:nil];
+	[copier.history purgeClippingsWithIds:[NSSet setWithObject:@"READ-ORIGINAL"]];
+	CHECK([copier ownLinesOf:@"purge" id:nil] == purgesBefore + 3, "three purges: the entry and its two hidden copies");
+	CHECK([others containsObject:@"READ-LOOKALIKE"] && [[NSSet setWithArray:Ids(copier.history)] isEqual:others] && [copier ownPutOf:@"READ-LOOKALIKE"],
+		  "and nothing else goes, the lookalike included");
+	CHECK([copier ownLinesOf:@"purge" id:@"READ-COPY"] == 1 && [copier ownLinesOf:@"purge" id:@"READ-LATER"] == 1, "and deleting it purges them");
+	// Hidden for a relayed copy before that one's original arrives, 301 seconds from the original: not its copy.
+	[copier.history addClipping:ImageCopy(@"CHAIN-COPY", @"77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa", now + 5003, 0, YES)];
+	[copier.history placeClippings:@[ImageCopy(@"CHAIN-LATER", @"77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa", now + 5301, 7, YES)]];
+	[copier.history addClipping:ImageCopy(@"CHAIN-ORIGINAL", @"77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa", now + 5000, 0, NO)];
+	CHECK([[[copier.db relayedCopiesOfClipId:@"CHAIN-ORIGINAL" inList:0] valueForKey:@"id"] isEqual:@[@"CHAIN-COPY"]], "only the near copy is the original's");
+	[copier.history purgeClippingsWithIds:[NSSet setWithObject:@"CHAIN-ORIGINAL"]];
+	CHECK([copier ownLinesOf:@"purge" id:@"CHAIN-COPY"] == 1 && [copier ownLinesOf:@"purge" id:@"CHAIN-LATER"] == 0, "and only it goes with the original");
+	CHECK(![copier.db hasRelayedCopies] || [[copier.db relayedCopiesOfClipId:@"READ-ORIGINAL" inList:0] count] == 0, "purged copies are forgotten");
 
 	// Restarting reads the same one entry back.
 	[nearby.sync stop];

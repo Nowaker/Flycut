@@ -51,6 +51,7 @@ type logEvent struct {
 	Described bool               `json:"described"`
 	Cls       string             `json:"cls"`
 	CID       string             `json:"cid"`
+	Relayed   bool               `json:"relayed"`
 }
 
 // A clipping as the newest event about it left it. Sealed clippings have Enc and no Contents.
@@ -59,13 +60,15 @@ type webClipping struct {
 	List                                  int
 	At, Ts                                int64
 	Rank                                  float64
-	Described                             bool
+	Described, Relayed                    bool
 	Items                                 [][]representation
 	length                                int
 	text, trimmed                         string          // opened if sealed; trimmed of White_Space
 	cid, cls                              string          // a text clipping's content id and its classification, if any
 	masked                                string          // shown in place of a credential's text (credentials.go)
 	event                                 json.RawMessage // the put event as stored in its log
+	hidden                                bool            // a relayed copy of a clipping shown instead (relayed.go)
+	copies                                []*webClipping  // the relayed copies this clipping is shown for
 	ocr                                   atomic.Pointer[ocrSearchText]
 }
 
@@ -86,7 +89,8 @@ const (
 
 type webIndex struct {
 	signature string
-	lists     [2][]*webClipping
+	lists     [2][]*webClipping // the clippings to show
+	hidden    [2][]*webClipping // relayed copies of them; byKey and byCID hold these too
 	byKey     map[string]*webClipping
 	byCID     map[string][]*webClipping
 	classes   map[string]string
@@ -130,8 +134,8 @@ func (s *server) logSignature() (string, []string, error) {
 // a purge removes every change made at or before it (a tombstone, as the scrub in manage.go treats it), and a
 // clear removes what was last changed before it. Per content id the newest class event
 // wins. Equal clippings are all kept: clients hide duplicates for display, but each copy is its own clipping,
-// with its own id, machine and time.
-func buildIndex(logs []string, s *sealer, mask func(text string) string) (*webIndex, error) {
+// with its own id, machine and time. Only with mergeRelayed are relayed copies set apart (relayed.go).
+func buildIndex(logs []string, s *sealer, mask func(text string) string, mergeRelayed bool) (*webIndex, error) {
 	type state struct {
 		at      int64
 		machine string
@@ -193,7 +197,7 @@ func buildIndex(logs []string, s *sealer, mask func(text string) string) (*webIn
 			st := &state{at: e.At, machine: e.M}
 			if e.Op == "put" && (e.Contents != nil || e.Enc != "") {
 				c := &webClipping{ID: e.ID, Machine: e.M, App: e.App, Type: e.Type, Enc: e.Enc, List: e.List,
-					At: e.At, Ts: e.Ts, Rank: e.Rank, Described: e.Described, Items: e.Items,
+					At: e.At, Ts: e.Ts, Rank: e.Rank, Described: e.Described, Relayed: e.Relayed, Items: e.Items,
 					event: append(json.RawMessage(nil), scanner.Bytes()...)}
 				if e.Contents != nil {
 					c.Contents = *e.Contents
@@ -254,6 +258,9 @@ func buildIndex(logs []string, s *sealer, mask func(text string) string) (*webIn
 			index.byKey[clipKey(c.List, c.ID)] = c
 		}
 		index.lists[list] = kept
+		if mergeRelayed {
+			index.lists[list], index.hidden[list] = hideRelayedCopies(kept)
+		}
 	}
 	return index, nil
 }
@@ -295,7 +302,8 @@ func (a *webApp) currentIndexLocked() (*webIndex, error) {
 	if err != nil {
 		return nil, err
 	}
-	index, err := buildIndex(logs, a.sealer, func(text string) string { return rules.mask(text, !a.s.hideCredentialStart) })
+	index, err := buildIndex(logs, a.sealer, func(text string) string { return rules.mask(text, !a.s.hideCredentialStart) },
+		!a.s.showRelayedCopies)
 	if err != nil {
 		return nil, err
 	}

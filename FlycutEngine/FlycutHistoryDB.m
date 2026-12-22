@@ -10,7 +10,7 @@
 #import <sqlite3.h>
 #import <sys/stat.h>
 
-static const int kSchemaVersion = 6;
+static const int kSchemaVersion = 7;
 
 @implementation FlycutHistoryDB {
 	sqlite3 *db;
@@ -164,9 +164,20 @@ static const int kSchemaVersion = 6;
 	if ( [self schemaVersion] < 6 ) {
 		BOOL added = [self exec:@"BEGIN"]
 			&& [self exec:@"ALTER TABLE clips ADD COLUMN relayed INTEGER NOT NULL DEFAULT 0"]
-			&& [self exec:[NSString stringWithFormat:@"PRAGMA user_version = %d", kSchemaVersion]]
+			&& [self exec:@"PRAGMA user_version = 6"]
 			&& [self exec:@"COMMIT"];
 		if ( !added ) {
+			[self exec:@"ROLLBACK"];
+			return NO;
+		}
+	}
+	if ( [self schemaVersion] < 7 ) {
+		// The relayed copies hidden for a clipping, which its purge and its class cover too.
+		BOOL created = [self exec:@"BEGIN"]
+			&& [self exec:@"CREATE TABLE relayed_copy (list INTEGER NOT NULL, id TEXT NOT NULL, kept TEXT NOT NULL, cid TEXT, timestamp INTEGER NOT NULL, PRIMARY KEY (list, id))"]
+			&& [self exec:[NSString stringWithFormat:@"PRAGMA user_version = %d", kSchemaVersion]]
+			&& [self exec:@"COMMIT"];
+		if ( !created ) {
 			[self exec:@"ROLLBACK"];
 			return NO;
 		}
@@ -484,6 +495,79 @@ static NSArray *ItemsFromJSON(NSString *json)
 		sqlite3_bind_int(statement, 1, list);
 		bindString(statement, 2, clipId);
 		sqlite3_bind_int64(statement, 3, at);
+		[self step:statement];
+	}
+	sqlite3_finalize(statement);
+}
+
+#pragma mark Relayed copies
+
+-(NSArray *) relayedCopiesOfClipId:(NSString *)clipId inList:(FlycutHistoryList)list
+{
+	NSMutableArray *copies = [NSMutableArray array];
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"SELECT id, cid FROM relayed_copy WHERE list = ? AND kept = ? ORDER BY id" into:&statement] ) {
+		sqlite3_bind_int(statement, 1, list);
+		bindString(statement, 2, clipId);
+		while ( sqlite3_step(statement) == SQLITE_ROW ) {
+			NSString *cid = columnString(statement, 1);
+			NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithObject:columnString(statement, 0) forKey:@"id"];
+			if ( cid )
+				[copy setObject:cid forKey:@"cid"];
+			[copies addObject:copy];
+		}
+	}
+	sqlite3_finalize(statement);
+	return copies;
+}
+
+-(BOOL) hasRelayedCopies
+{
+	sqlite3_stmt *statement = NULL;
+	BOOL has = [self prepare:"SELECT 1 FROM relayed_copy LIMIT 1" into:&statement] && sqlite3_step(statement) == SQLITE_ROW;
+	sqlite3_finalize(statement);
+	return has;
+}
+
+-(void) setRelayedCopy:(FlycutClipping *)copy contentId:(NSString *)cid of:(FlycutClipping *)kept inList:(FlycutHistoryList)list
+{
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"INSERT OR REPLACE INTO relayed_copy (list, id, kept, cid, timestamp) VALUES (?, ?, ?, ?, ?)" into:&statement] ) {
+		sqlite3_bind_int(statement, 1, list);
+		bindString(statement, 2, [copy clipId]);
+		bindString(statement, 3, [kept clipId]);
+		bindString(statement, 4, cid);
+		sqlite3_bind_int64(statement, 5, [copy timestamp]);
+		[self step:statement];
+	}
+	sqlite3_finalize(statement);
+	// What was hidden for the copy is now the kept clipping's, if it was copied near enough to that to be the same
+	// copy; otherwise it is a copy of its own again.
+	statement = NULL;
+	if ( [self prepare:"UPDATE relayed_copy SET kept = ? WHERE list = ? AND kept = ? AND ABS(timestamp - ?) <= ?" into:&statement] ) {
+		bindString(statement, 1, [kept clipId]);
+		sqlite3_bind_int(statement, 2, list);
+		bindString(statement, 3, [copy clipId]);
+		sqlite3_bind_int64(statement, 4, [kept timestamp]);
+		sqlite3_bind_int(statement, 5, FlycutRelayedCopySeconds);
+		[self step:statement];
+	}
+	sqlite3_finalize(statement);
+	statement = NULL;
+	if ( [self prepare:"DELETE FROM relayed_copy WHERE list = ? AND kept = ?" into:&statement] ) {
+		sqlite3_bind_int(statement, 1, list);
+		bindString(statement, 2, [copy clipId]);
+		[self step:statement];
+	}
+	sqlite3_finalize(statement);
+}
+
+-(void) forgetRelayedCopy:(NSString *)copyId inList:(FlycutHistoryList)list
+{
+	sqlite3_stmt *statement = NULL;
+	if ( [self prepare:"DELETE FROM relayed_copy WHERE list = ? AND id = ?" into:&statement] ) {
+		sqlite3_bind_int(statement, 1, list);
+		bindString(statement, 2, copyId);
 		[self step:statement];
 	}
 	sqlite3_finalize(statement);

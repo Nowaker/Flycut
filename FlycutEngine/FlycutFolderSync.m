@@ -663,6 +663,13 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	[historyDB store:store didDropClippings:clippings];
 }
 
+// Kept even while another machine's changes apply: that is when most copies are hidden.
+- (void)store:(FlycutStore *)store didHideClipping:(FlycutClipping *)copy relayedFrom:(FlycutClipping *)kept
+{
+	if ( [copy clipId] && [kept clipId] )
+		[historyDB setRelayedCopy:copy contentId:[classifier contentIdOfClipping:copy] of:kept inList:[store persistenceListId]];
+}
+
 - (void)store:(FlycutStore *)store didPurgeClippings:(NSArray *)clippings
 {
 	[historyDB store:store didPurgeClippings:clippings];
@@ -672,7 +679,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	NSMutableData *lines = [NSMutableData data];
 	NSMutableArray *texts = [NSMutableArray array];
 	for ( FlycutClipping *clipping in clippings ) {
-		NSData *line = [self purgeLineForClipId:[clipping clipId] inList:list];
+		NSData *line = [self purgeLinesForClipId:[clipping clipId] inList:list];
 		if ( !line )
 			lines = nil;
 		else
@@ -695,6 +702,22 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	[historyDB setSyncState:(FlycutSyncState){ at, machineId, YES } forClipId:clipId inList:list];
 	[self notePurgeOfClipId:clipId inList:list at:at];
 	return [self lineForEvent:@{@"v": @1, @"op": @"purge", @"list": @(list), @"id": clipId, @"at": @(at), @"m": machineId}];
+}
+
+// Purges the relayed copies hidden for the clipping with it: no list shows them, so nothing else could.
+-(NSData *) purgeLinesForClipId:(NSString *)clipId inList:(FlycutHistoryList)list
+{
+	NSMutableArray *ids = [NSMutableArray arrayWithObject:clipId];
+	[ids addObjectsFromArray:[[historyDB relayedCopiesOfClipId:clipId inList:list] valueForKey:@"id"]];
+	NSMutableData *lines = [NSMutableData data];
+	for ( NSString *purged in ids ) {
+		NSData *line = [self purgeLineForClipId:purged inList:list];
+		if ( !line )
+			return nil;
+		[lines appendData:line];
+		[historyDB forgetRelayedCopy:purged inList:list];
+	}
+	return lines;
 }
 
 -(void) notePurgeOfClipId:(NSString *)clipId inList:(FlycutHistoryList)list at:(int64_t)at
@@ -722,7 +745,7 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		if ( [[self storeForList:list] indexOfClippingWithId:clipId] >= 0 )
 			[ids[list] addObject:clipId];
 		else {
-			NSData *line = [self purgeLineForClipId:clipId inList:list];
+			NSData *line = [self purgeLinesForClipId:clipId inList:list];
 			if ( !line )
 				lines = nil;
 			else
@@ -738,12 +761,31 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[self maintainOwnLog];
 }
 
+// The content ids, and those of the relayed copies hidden for clippings with one of them: a copy's text can differ
+// by a byte order mark, or by how another machine read its image.
+-(NSOrderedSet *) contentIdsWithRelayedCopies:(NSArray *)cids
+{
+	NSMutableOrderedSet *all = [NSMutableOrderedSet orderedSetWithArray:cids];
+	if ( ![historyDB hasRelayedCopies] )
+		return all;
+	NSSet *asked = [NSSet setWithArray:cids];
+	for ( FlycutStore *store in @[clippingStore, favoritesStore] )
+		for ( FlycutClipping *clipping in [store allClippings] ) {
+			NSString *cid = [classifier contentIdOfClipping:clipping];
+			if ( cid && [asked containsObject:cid] )
+				for ( NSDictionary *copy in [historyDB relayedCopiesOfClipId:[clipping clipId] inList:[store persistenceListId]] )
+					if ( [copy objectForKey:@"cid"] )
+						[all addObject:[copy objectForKey:@"cid"]];
+		}
+	return all;
+}
+
 -(void) classifyContentIds:(NSArray *)cids as:(NSString *)cls
 {
 	if ( stopped )
 		return;
 	NSMutableData *lines = [NSMutableData data];
-	for ( NSString *cid in [NSOrderedSet orderedSetWithArray:cids] ) {
+	for ( NSString *cid in [self contentIdsWithRelayedCopies:cids] ) {
 		int64_t at = [self nextLocalAtAfter:0];
 		if ( ![classifier applyClass:cls toContentId:cid at:at machine:machineId] )
 			continue;

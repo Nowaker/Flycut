@@ -50,5 +50,10 @@ typedef struct {
 -(NSDictionary *) purges;
 -(int64_t) purgeAtForClipId:(NSString *)clipId inList:(FlycutHistoryList)list;
 -(void) setPurgeAt:(int64_t)at forClipId:(NSString *)clipId inList:(FlycutHistoryList)list;
+// The relayed copies hidden for a clipping (FlycutStore): {"id", "cid" if it is a text}.
+-(NSArray *) relayedCopiesOfClipId:(NSString *)clipId inList:(FlycutHistoryList)list;
+-(BOOL) hasRelayedCopies;
+-(void) setRelayedCopy:(FlycutClipping *)copy contentId:(NSString *)cid of:(FlycutClipping *)kept inList:(FlycutHistoryList)list;
+-(void) forgetRelayedCopy:(NSString *)copyId inList:(FlycutHistoryList)list;
 
 @end

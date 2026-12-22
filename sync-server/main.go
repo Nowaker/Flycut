@@ -55,6 +55,8 @@ type server struct {
 
 	// The web history shows nothing of a credential, not even its static start ("glpat-").
 	hideCredentialStart bool
+	// The web history and the archive search show a Universal Clipboard copy beside its original (relayed.go).
+	showRelayedCopies bool
 }
 
 func (s *server) path(machine string) string {
@@ -311,6 +313,7 @@ func main() {
 	dataDir := flag.String("data", "", "directory holding the logs")
 	tokenFile := flag.String("token-file", "", "file containing the bearer token clients must send")
 	credentialStart := flag.Bool("web-credential-start", true, "show a masked credential's static start in the web history (\"glpat-\" of a GitLab token, a password's first character)")
+	mergeRelayed := flag.Bool("merge-universal-clipboard", true, "show a copy Universal Clipboard handed to another Mac once, as the entry of the machine it was made on")
 	ocr := addOCRBackfillFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -333,7 +336,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	store := &server{dir: *dataDir, token: token, hideCredentialStart: !*credentialStart}
+	store := &server{dir: *dataDir, token: token, hideCredentialStart: !*credentialStart, showRelayedCopies: !*mergeRelayed}
 	startOCR, err := ocr.prepare(store)
 	if err != nil {
 		log.Fatal(err)

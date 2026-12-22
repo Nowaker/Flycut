@@ -60,7 +60,7 @@ The preferences panel allows you to customize a large number of settings, severa
 
 When FlyCut reads text in a copied image, it puts that text on the clipboard next to the image, so pasting into a text-only app pastes the text. Turn this off with **Preferences > Text Recognition > Also put the text on the clipboard, next to the image**. A copy that Universal Clipboard brought from another device is never rewritten, so FlyCut never replaces that device's clipboard.
 
-A copy made on one Mac reaches the other Macs nearby through Universal Clipboard and through FlyCut's sync. **Preferences > History > Merge Universal Clipboard copies** (on by default) keeps one entry for it, the one from the Mac it was copied on. A copy from a device that doesn't sync, such as an iPhone, is kept.
+A copy made on one Mac reaches the other Macs nearby through Universal Clipboard and through FlyCut's sync. **Preferences > History > Merge Universal Clipboard copies** (on by default) keeps one entry for it, the one from the Mac it was copied on. Removing that entry, or marking it as a credential, covers the copy the other Mac recorded too. A copy from a device that doesn't sync, such as an iPhone, is kept.
 
 **Video OCR (Mac)**
 
