@@ -76,16 +76,23 @@ static NSString *FormattedByteCount(NSUInteger length)
 
 #pragma mark Reading text
 
+static NSString *DecodedText(NSData *data, NSStringEncoding encoding)
+{
+	NSString *text = [[[NSString alloc] initWithData:data encoding:encoding] autorelease];
+	// Universal Clipboard can deliver UTF-16 text that starts with a byte order mark, which the decoder keeps.
+	return [text hasPrefix:@"\uFEFF"] ? [text substringFromIndex:1] : text;
+}
+
 static NSString *TextOfRepresentation(NSString *type, NSData *data)
 {
 	if ( [type isEqualToString:kUTF8Text] )
-		return [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+		return DecodedText(data, NSUTF8StringEncoding);
 	if ( [type isEqualToString:kUTF16Text] )
-		return [[[NSString alloc] initWithData:data encoding:NSUTF16LittleEndianStringEncoding] autorelease];
+		return DecodedText(data, NSUTF16LittleEndianStringEncoding);
 	if ( [type isEqualToString:kUTF16ExternalText] )
-		return [[[NSString alloc] initWithData:data encoding:NSUTF16StringEncoding] autorelease];
+		return DecodedText(data, NSUTF16StringEncoding);
 	if ( [type isEqualToString:kMacRomanText] )
-		return [[[NSString alloc] initWithData:data encoding:NSMacOSRomanStringEncoding] autorelease];
+		return DecodedText(data, NSMacOSRomanStringEncoding);
 	return nil;
 }
 

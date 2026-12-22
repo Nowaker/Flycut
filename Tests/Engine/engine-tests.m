@@ -1013,6 +1013,11 @@ static void RelayedCopiesInStore(void)
 	[store addClipping:TextCopy(@"TEXT-RELAYED", @"copied on the other Mac", 201, 0, YES)];
 	[store placeClippings:@[TextCopy(@"TEXT", @"copied on the other Mac", 200, 0, NO)]];
 	CHECK([Ids(store) isEqual:@[@"TEXT"]], "the copying machine's text replaces the relayed one");
+	// FlyCut 1.9.8.7 kept the byte order mark Universal Clipboard put in front of some relayed text.
+	store = [[[FlycutStore alloc] init] autorelease];
+	[store addClipping:TextCopy(@"TEXT", @"copied on the other Mac", 200, 0, NO)];
+	[store placeClippings:@[TextCopy(@"TEXT-BOM", @"\uFEFFcopied on the other Mac", 201, 5, YES)]];
+	CHECK([Ids(store) isEqual:@[@"TEXT"]], "a relayed copy carrying a leading byte order mark is the same copy");
 
 	// Two Macs both record an iPhone's copy: every machine keeps the earlier.
 	store = [[[FlycutStore alloc] init] autorelease];

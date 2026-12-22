@@ -28,12 +28,19 @@ static NSString *FingerprintWithoutMarker(FlycutClipping *clipping)
 	return fingerprint;
 }
 
+// FlyCut 1.9.8.7 kept the byte order mark Universal Clipboard puts in front of some text; its machines' logs still hold it.
+static NSString *TextWithoutByteOrderMark(NSString *text)
+{
+	return [text hasPrefix:@"\uFEFF"] ? [text substringFromIndex:1] : text;
+}
+
 static BOOL SameCopy(FlycutClipping *a, FlycutClipping *b)
 {
 	if ( labs([a timestamp] - [b timestamp]) > FlycutRelayedCopySeconds )
 		return NO;
 	// The text covers a copy written again with its recognized text, which Universal Clipboard relays as another.
-	if ( ![a contentsDescribeItems] && ![b contentsDescribeItems] && [[a contents] isEqualToString:[b contents]] )
+	if ( ![a contentsDescribeItems] && ![b contentsDescribeItems]
+		&& [TextWithoutByteOrderMark([a contents]) isEqualToString:TextWithoutByteOrderMark([b contents])] )
 		return YES;
 	NSString *fingerprint = FingerprintWithoutMarker(a);
 	return [fingerprint length] && [fingerprint isEqualToString:FingerprintWithoutMarker(b)];

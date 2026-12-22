@@ -298,6 +298,27 @@ static void RealSlackCopy(NSString *path)
 	CHECK([[enrichment kind] isEqualToString:@"slack"] && [[enrichment text] length] > 0, "real Slack copy: enriched as a Slack copy");
 }
 
+// Universal Clipboard can deliver text that starts with a byte order mark; the clipping's text must not keep it,
+// or the copy it relays doesn't match the copying machine's clipping.
+static void CaptureWithoutByteOrderMark(void)
+{
+	NSString *text = @"copied on the other Mac";
+	NSMutableData *utf16 = [NSMutableData dataWithBytes:"\xff\xfe" length:2];
+	[utf16 appendData:[text dataUsingEncoding:NSUTF16LittleEndianStringEncoding]];
+	NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+	[item setData:utf16 forType:@"public.utf16-plain-text"];
+	[item setData:[NSData data] forType:FlycutUniversalClipboardMarkerType];
+	FlycutPasteboardCapture *capture = CaptureOf(@[item], 1 << 20);
+	CHECK([[capture text] isEqualToString:text], "a relayed text's leading byte order mark is dropped");
+	CHECK([capture relayed], "and the copy is known as relayed");
+	item = [[[NSPasteboardItem alloc] init] autorelease];
+	[item setString:[@"\uFEFF" stringByAppendingString:text] forType:NSPasteboardTypeString];
+	CHECK([[CaptureOf(@[item], 1 << 20) text] isEqualToString:text], "also from UTF-8 text");
+	item = [[[NSPasteboardItem alloc] init] autorelease];
+	[item setString:[text stringByAppendingString:@"\uFEFF"] forType:NSPasteboardTypeString];
+	CHECK([[CaptureOf(@[item], 1 << 20) text] hasSuffix:@"\uFEFF"], "only a leading one");
+}
+
 int main(int argc, const char *argv[])
 {
 	@autoreleasepool {
@@ -312,6 +333,7 @@ int main(int argc, const char *argv[])
 		EnrichFixtures();
 		PickleRoundTrip();
 		CaptureEnrichment();
+		CaptureWithoutByteOrderMark();
 		if ( argc > 2 )
 			RealSlackCopy([NSString stringWithUTF8String:argv[2]]);
 		printf("%d failure%s\n", failures, failures == 1 ? "" : "s");
