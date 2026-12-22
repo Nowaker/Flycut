@@ -231,8 +231,9 @@ class CredentialDetector:
             config = json.load(f)
         self.version = config["version"]
         self.scan_limit = config.get("scanLimit", 65536)
-        self.rules = [(rule["id"], re.compile(rule["regex"]), rule.get("keywords", []), rule.get("entropy", 0),
-                       [re.compile(allow) for allow in rule.get("allowSecret", [])]) for rule in config["rules"]]
+        self.rules = [(rule["id"], re.compile(rule["regex"]), rule.get("keywords", []), rule.get("secretGroup", 0),
+                       rule.get("entropy", 0), [re.compile(allow) for allow in rule.get("allowSecret", [])],
+                       [re.compile(require) for require in rule.get("requireSecret", [])]) for rule in config["rules"]]
         self.standalone = config.get("standalone")
         self.allow = [re.compile(allow) for allow in self.standalone.get("allow", [])] if self.standalone else []
 
@@ -261,14 +262,15 @@ class CredentialDetector:
         if not text:
             return None
         lowercase = text.lower()
-        for rule_id, regex, keywords, entropy, allow_secret in self.rules:
+        for rule_id, regex, keywords, secret_group, entropy, allow_secret, require_secret in self.rules:
             if keywords and not any(keyword in lowercase for keyword in keywords):
                 continue
             for match in regex.finditer(text):
-                secret = match.group(1) if regex.groups and match.group(1) is not None else match.group(0)
-                if entropy and shannon_entropy(secret) < entropy:
+                # Capture group secretGroup, else the first non-empty capture group (as gitleaks), else the match.
+                secret = match.group(secret_group) if secret_group else next((g for g in match.groups() if g), match.group(0))
+                if secret is None or (entropy and shannon_entropy(secret) < entropy):
                     continue
-                if not any(allow.search(secret) for allow in allow_secret):
+                if not any(allow.search(secret) for allow in allow_secret) and all(r.search(secret) for r in require_secret):
                     return rule_id
         if self.standalone and self.lone_random_word(text):
             return "standalone"

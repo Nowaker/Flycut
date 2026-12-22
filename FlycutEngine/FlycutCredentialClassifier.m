@@ -27,9 +27,9 @@ NSUInteger FlycutCodePointCount(NSString *text)
 	return count;
 }
 
-NSString *FlycutMaskedCredential(NSString *title, NSString *text)
+NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *text)
 {
-	return [NSString stringWithFormat:@"•••••••• %@, %lu characters", title ?: @"credential", (unsigned long)FlycutCodePointCount(text)];
+	return [NSString stringWithFormat:@"%@•••••••• %@, %lu characters", start ?: @"", title ?: @"credential", (unsigned long)FlycutCodePointCount(text)];
 }
 
 @implementation FlycutCredentialClassifier {
@@ -38,7 +38,7 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 	FlycutSyncCrypto *localKey;
 }
 
-@synthesize historyDB, contentKey, detector, generation;
+@synthesize historyDB, contentKey, detector, generation, showsCredentialStart;
 
 +(instancetype) sharedClassifier
 {
@@ -59,6 +59,7 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 	classes = [[NSMutableDictionary alloc] init];
 	remembered = [[NSMutableDictionary alloc] init];
 	localKey = [[FlycutSyncCrypto alloc] initWithToken:@""];
+	showsCredentialStart = YES;
 	return self;
 }
 
@@ -86,6 +87,7 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 {
 	FlycutCredentialClassifier *snapshot = [[[FlycutCredentialClassifier alloc] initWithDetector:detector] autorelease];
 	[snapshot setContentKey:contentKey];
+	[snapshot setShowsCredentialStart:showsCredentialStart];
 	[snapshot->classes setDictionary:classes];
 	[snapshot->remembered setDictionary:remembered];
 	return snapshot;
@@ -156,6 +158,8 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 		return NO;
 	if ( [clipping credentialState] == FlycutCredentialUnknown || [clipping credentialGeneration] != generation ) {
 		NSString *rule = [self credentialRuleOfText:[clipping contents]];
+		if ( ![rule isEqualToString:[clipping credentialRule]] )
+			[clipping setCredentialStart:nil];
 		[clipping setCredentialRule:rule];
 		[clipping setCredentialState:rule ? FlycutCredentialYes : FlycutCredentialNo];
 		[clipping setCredentialGeneration:generation];
@@ -180,6 +184,27 @@ NSString *FlycutMaskedCredential(NSString *title, NSString *text)
 -(NSString *) credentialTitleOfText:(NSString *)text
 {
 	return [self titleOfRule:[self credentialRuleOfText:text]];
+}
+
+-(NSString *) maskedTextOfClipping:(FlycutClipping *)clipping
+{
+	if ( ![self isCredentialClipping:clipping] )
+		return nil;
+	NSString *start = nil;
+	if ( showsCredentialStart ) {
+		if ( ![clipping credentialStart] )
+			[clipping setCredentialStart:[detector visibleStartOfText:[clipping contents] rule:[clipping credentialRule]]];
+		start = [clipping credentialStart];
+	}
+	return FlycutMaskedCredential(start, [self titleOfRule:[clipping credentialRule]], [clipping contents]);
+}
+
+-(NSString *) maskedTextOfText:(NSString *)text
+{
+	NSString *rule = [self credentialRuleOfText:text];
+	if ( !rule )
+		return nil;
+	return FlycutMaskedCredential(showsCredentialStart ? [detector visibleStartOfText:text rule:rule] : nil, [self titleOfRule:rule], text);
 }
 
 -(BOOL) applyClass:(NSString *)cls toContentId:(NSString *)cid at:(int64_t)at machine:(NSString *)machine

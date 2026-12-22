@@ -238,7 +238,7 @@ func TestWebHistory(t *testing.T) {
 		t.Fatal("the list carries the credential")
 	}
 	sec := page.Clippings[0]
-	if !sec.Credential || sec.Title != "" || sec.Length != len(webSecret) {
+	if !sec.Credential || sec.Title != "" || sec.Length != len(webSecret) || sec.Masked != "ghp_•••••••• GitHub token, 40 characters" {
 		t.Fatalf("credential row: %+v", sec)
 	}
 	if page.Clippings[2].Title != "alpha first line …" || page.Clippings[1].HasImage != true || page.Machines["mac-a"] != 3 {

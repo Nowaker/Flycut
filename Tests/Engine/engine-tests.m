@@ -1,4 +1,4 @@
-// Tests for the engine: credential detection (rules v2, the random-string check against pwgen corpora and a
+// Tests for the engine: credential detection (rules v3, what a masked credential shows of itself, the random-string check against pwgen corpora and a
 // negatives corpus), content ids against the server's vectors, credential classes, purges and the related-entries
 // dialog model, and two machines syncing through a folder (classes, purges, tombstones, own-log scrub). No clipping
 // contents are printed: failures name the case, not its text.
@@ -56,10 +56,10 @@ static NSString *Hex(const unsigned char *bytes, NSUInteger length)
 
 static void DetectorRules(void)
 {
-	SECTION("detector rules v2");
+	SECTION("detector rules v3");
 	FlycutCredentialDetector *detector = Detector();
 	CHECK(detector != nil, "rules load");
-	CHECK([detector rulesVersion] == 2, "rules version is 2, got %d", [detector rulesVersion]);
+	CHECK([detector rulesVersion] == 3, "rules version is 3, got %d", [detector rulesVersion]);
 	NSString *github = [@"ghp_" stringByAppendingString:@"Xk29fQ0aLmN3pR7sT1uV5wY8zB4cD6eF2gH0"];
 	CHECK([[detector credentialRuleInText:github] isEqualToString:@"github-token"], "a GitHub token is one");
 	NSString *transcriptionPrefix = @"Image (PNG)\n\nImage transcription:\n";
@@ -226,7 +226,68 @@ static void ClassPrecedence(void)
 	CHECK([[later classOfContentId:plainId] isEqualToString:FlycutCredentialClassCredential], "classes are persisted");
 
 	CHECK(FlycutCodePointCount(@"🔑 key") == 5, "code points, not UTF-16 units");
-	CHECK([FlycutMaskedCredential(@"GitHub token", @"🔑🔑") hasSuffix:@"GitHub token, 2 characters"], "masked row text");
+	CHECK([FlycutMaskedCredential(@"gh", @"GitHub token", @"🔑🔑") isEqualToString:@"gh•••••••• GitHub token, 2 characters"], "masked row text");
+	CHECK([FlycutMaskedCredential(nil, @"GitHub token", @"🔑🔑") isEqualToString:@"•••••••• GitHub token, 2 characters"], "masked row text without a start");
+
+	FlycutClipping *token = [[[FlycutClipping alloc] initWithContents:[@"glpat-" stringByAppendingString:@"Ab3dE5gH7jK9mN1pQ3sT"] withType:@""
+												  withDisplayLength:40 withAppLocalizedName:nil withAppBundleURL:nil withTimestamp:1] autorelease];
+	CHECK([[classifier maskedTextOfClipping:token] isEqualToString:@"glpat-•••••••• GitLab token, 26 characters"], "a token shows its static start");
+	[classifier setShowsCredentialStart:NO];
+	CHECK([[classifier maskedTextOfClipping:token] isEqualToString:@"•••••••• GitLab token, 26 characters"], "the switch hides the start");
+	CHECK([[classifier maskedTextOfText:@"Tr0ub4dor&3xyz"] isEqualToString:@"•••••••• password, 14 characters"], "and a password's first character");
+	[classifier setShowsCredentialStart:YES];
+	CHECK([[classifier maskedTextOfText:@"Tr0ub4dor&3xyz"] isEqualToString:@"T•••••••• password, 14 characters"], "a password shows its first character");
+	CHECK([[classifier maskedTextOfClipping:token] hasPrefix:@"glpat-••"], "the switch turns back on");
+	CHECK(![classifier maskedTextOfText:@"hello world"], "plain text isn't masked");
+	[token setContents:[@"ghp_" stringByAppendingString:@"Xk29fQ0aLmN3pR7sT1uV5wY8zB4cD6eF2gH0"]];
+	CHECK([[classifier maskedTextOfClipping:token] hasPrefix:@"ghp_••"], "new contents show their own start");
+}
+
+static void StaticStarts(void)
+{
+	SECTION("what a masked credential shows of itself");
+	FlycutCredentialDetector *detector = Detector();
+	NSString *(^start)(NSString *) = ^(NSString *text) {
+		return [detector visibleStartOfText:text rule:[detector credentialRuleInText:text]];
+	};
+	NSString *gitlab = [@"glpat-" stringByAppendingString:@"Ab3dE5gH7jK9mN1pQ3sT"];
+	CHECK([start(gitlab) isEqualToString:@"glpat-"], "a GitLab token shows glpat-");
+	CHECK([start([@"export GITLAB_TOKEN=" stringByAppendingString:gitlab]) isEqualToString:@"glpat-"], "a token inside a line shows its own start");
+	CHECK([start([@"sk-proj-" stringByAppendingString:@"Ab3dE5gH7jK9mN1pQ3sTv5wX7yZ9"]) isEqualToString:@"sk-proj-"], "the longest prefix wins");
+	CHECK([start([@"ghp_" stringByAppendingString:@"Xk29fQ0aLmN3pR7sT1uV5wY8zB4cD6eF2gH0"]) isEqualToString:@"ghp_"], "a GitHub token shows ghp_");
+	NSString *linear = [@"lin_api_" stringByAppendingString:@"Ab3dE5gH7jK9mN1pQ3sTv5wX7yZ9aB2cD4eF6gH8"];
+	CHECK([[detector credentialRuleInText:linear] isEqualToString:@"linear-api-key"], "a gitleaks rule we had no copy of finds its token");
+	CHECK([start(linear) isEqualToString:@"lin_api_"], "and shows its static start");
+	CHECK([start(@"Tr0ub4dor&3xyz") isEqualToString:@"T"], "a password shows its first character");
+	CHECK([start(@"q8Hn2VxL0pRt") isEqualToString:@"q"], "a random string shows its first character");
+	CHECK([start(@"https://deploy:Hunter2xyz@git.example.com/repo") isEqualToString:@"H"], "a password in a URL shows the password's first character");
+	CHECK([start([@"secret = 'Q7fV9jLm" stringByAppendingString:@"2xR4kT8p'"]) isEqualToString:@"Q"], "a generic key shows its value's first character");
+	CHECK([start(@"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----") isEqualToString:@"-"],
+		  "a private key shows its first character");
+	CHECK([[detector visibleStartOfText:@"🔑 hunter2" rule:@"user"] isEqualToString:@"🔑"], "a user's credential shows its first character, whole");
+	CHECK([[detector visibleStartOfText:@"Tr0ub4dor" rule:@"github-token"] isEqualToString:@"T"], "a rule that no longer finds it shows the first character");
+	CHECK([[detector visibleStartOfText:@"  " rule:@"user"] isEqualToString:@""], "nothing for blank text");
+
+	CHECK([[detector credentialRuleInText:@"abcDEF-123ghi-jkl456"] isEqualToString:@"apple-generated-password"], "an Apple password with an upper and a digit");
+	CHECK(![[detector credentialRuleInText:@"abcdef-ghijkl-mnopqr"] isEqualToString:@"apple-generated-password"], "requireSecret: without upper or digit it isn't one");
+	FlycutCredentialDetector *grouped = [[[FlycutCredentialDetector alloc] initWithRulesData:[@"{\"rules\":[{\"id\":\"pair\",\"regex\":\"(a+)-(b+)\",\"secretGroup\":2,\"visible\":[]},"
+		"{\"id\":\"first\",\"regex\":\"x(y*)(z+)\",\"visible\":[]}]}" dataUsingEncoding:NSUTF8StringEncoding]] autorelease];
+	CHECK([[grouped visibleStartOfText:@"aa-bbb" rule:@"pair"] isEqualToString:@"b"], "secretGroup picks the secret");
+	CHECK([[grouped visibleStartOfText:@"xzz" rule:@"first"] isEqualToString:@"z"], "else the first non-empty group");
+
+	// The worst a clipping can cost: every keyword in it, so every rule's regex runs over all of it, and no match.
+	NSDictionary *config = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:
+		[engineDirectory stringByAppendingPathComponent:@"credential-rules.json"]] options:0 error:nil];
+	NSMutableString *keywords = [NSMutableString string];
+	while ( [keywords length] < 60000 )
+		for ( NSDictionary *rule in [config objectForKey:@"rules"] )
+			for ( NSString *keyword in [rule objectForKey:@"keywords"] )
+				[keywords appendFormat:@"%@ = x\n", keyword];
+	NSDate *began = [NSDate date];
+	CHECK(![detector isCredential:keywords], "keywords alone aren't a credential");
+	NSTimeInterval seconds = -[began timeIntervalSinceNow];
+	printf("   every rule on %lu KB holding every keyword: %.0f ms\n", (unsigned long)[keywords length] / 1024, seconds * 1000);
+	CHECK(seconds < 2, "every rule on a clipping holding every keyword takes %.1f s", seconds);
 }
 
 // One machine taking part in a folder sync, with its own database, lists and classifier.
@@ -1205,6 +1266,7 @@ int main(int argc, const char *argv[])
 		fixturesDirectory = [NSString stringWithUTF8String:argv[3]];
 		testdataDirectory = [NSString stringWithUTF8String:argv[4]];
 		DetectorRules();
+		StaticStarts();
 		RandomCorpora();
 		RandomNegatives();
 		ContentIds();

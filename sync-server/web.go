@@ -64,6 +64,7 @@ type webClipping struct {
 	length                                int
 	text, trimmed                         string          // opened if sealed; trimmed of White_Space
 	cid, cls                              string          // a text clipping's content id and its classification, if any
+	masked                                string          // shown in place of a credential's text (credentials.go)
 	event                                 json.RawMessage // the put event as stored in its log
 	ocr                                   atomic.Pointer[ocrSearchText]
 }
@@ -90,6 +91,7 @@ type webIndex struct {
 	byCID     map[string][]*webClipping
 	classes   map[string]string
 	sealer    *sealer
+	mask      func(text string) string
 }
 
 func clipKey(list int, id string) string { return strconv.Itoa(list) + "/" + id }
@@ -129,7 +131,7 @@ func (s *server) logSignature() (string, []string, error) {
 // clear removes what was last changed before it. Per content id the newest class event
 // wins. Equal clippings are all kept: clients hide duplicates for display, but each copy is its own clipping,
 // with its own id, machine and time.
-func buildIndex(logs []string, s *sealer) (*webIndex, error) {
+func buildIndex(logs []string, s *sealer, mask func(text string) string) (*webIndex, error) {
 	type state struct {
 		at      int64
 		machine string
@@ -206,7 +208,7 @@ func buildIndex(logs []string, s *sealer) (*webIndex, error) {
 		}
 	}
 
-	index := &webIndex{byKey: map[string]*webClipping{}, byCID: map[string][]*webClipping{}, classes: map[string]string{}, sealer: s}
+	index := &webIndex{byKey: map[string]*webClipping{}, byCID: map[string][]*webClipping{}, classes: map[string]string{}, sealer: s, mask: mask}
 	for cid, c := range classes {
 		index.classes[cid] = c.cls
 	}
@@ -244,6 +246,9 @@ func buildIndex(logs []string, s *sealer) (*webIndex, error) {
 				c.cid = s.cid(c.text)
 				c.cls = index.classes[c.cid]
 				index.byCID[c.cid] = append(index.byCID[c.cid], c)
+			}
+			if c.credential() {
+				c.masked = mask(c.text)
 			}
 			kept = append(kept, c)
 			index.byKey[clipKey(c.List, c.ID)] = c
@@ -286,13 +291,17 @@ func (a *webApp) currentIndexLocked() (*webIndex, error) {
 	if a.index != nil && a.index.signature == signature {
 		return a.index, nil
 	}
-	index, err := buildIndex(logs, a.sealer)
+	rules, err := loadCredentialRules()
+	if err != nil {
+		return nil, err
+	}
+	index, err := buildIndex(logs, a.sealer, func(text string) string { return rules.mask(text, !a.s.hideCredentialStart) })
 	if err != nil {
 		return nil, err
 	}
 	index.signature = signature
 	for _, c := range index.byKey {
-			if c.hasOCRMedia() {
+		if c.hasOCRMedia() {
 			records, err := a.s.readOCR(c.ocrSource())
 			if err == nil {
 				a.projectOCR(index, c, records)
@@ -401,6 +410,7 @@ type webListItem struct {
 	Title       string `json:"title"`
 	Length      int    `json:"length"`
 	Credential  bool   `json:"credential,omitempty"`
+	Masked      string `json:"masked,omitempty"`
 	CID         string `json:"cid,omitempty"`
 	Described   bool   `json:"described,omitempty"`
 	HasImage    bool   `json:"hasImage,omitempty"`
@@ -433,7 +443,9 @@ var rasterTypes = map[string]string{
 func listItem(c *webClipping) webListItem {
 	item := webListItem{ID: c.ID, List: c.List, Machine: c.Machine, App: c.App, Ts: c.Ts, Length: c.length,
 		Credential: c.credential(), CID: c.cid, Described: c.Described}
-	if !c.credential() {
+	if c.credential() {
+		item.Masked = c.masked
+	} else {
 		item.Title = titleOf(c.text)
 	}
 	for _, it := range c.Items {

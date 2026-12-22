@@ -35,6 +35,8 @@ extern NSString *const FlycutCredentialClassPlain;		// "plain"
 @property (nonatomic, readonly) FlycutCredentialDetector *detector;
 // Changes whenever a decision may have: a class, a remembered text, the key.
 @property (nonatomic, readonly) NSUInteger generation;
+// Whether a masked credential shows its static start (a token's "glpat-", a password's first character). YES.
+@property (nonatomic, assign) BOOL showsCredentialStart;
 
 // The snapshot has its own classifier dictionaries and no database connection.
 -(FlycutCredentialClassifier *) detachedSnapshot;
@@ -54,6 +56,10 @@ extern NSString *const FlycutCredentialClassPlain;		// "plain"
 // What the credential is called ("GitHub token", "random string"), nil for a clipping that isn't one.
 -(NSString *) credentialTitleOfClipping:(FlycutClipping *)clipping;
 -(NSString *) credentialTitleOfText:(NSString *)text;
+// How a credential shows in place of its text ("glpat-•••••••• GitLab token, 26 characters"), nil for a clipping
+// or text that isn't one. The clipping keeps what it shows of itself.
+-(NSString *) maskedTextOfClipping:(FlycutClipping *)clipping;
+-(NSString *) maskedTextOfText:(NSString *)text;
 
 // The user's class of a text, or nil.
 -(NSString *) classOfContentId:(NSString *)cid;
@@ -64,7 +70,8 @@ extern NSString *const FlycutCredentialClassPlain;		// "plain"
 
 @end
 
-// A masked credential's row text: "•••••••• GitHub token, 40 characters". Every masked row goes through it.
-NSString *FlycutMaskedCredential(NSString *title, NSString *text);
+// A masked credential's row text: "ghp_•••••••• GitHub token, 40 characters", start being what it shows of itself
+// (nil or "" for nothing). Every masked row goes through it.
+NSString *FlycutMaskedCredential(NSString *start, NSString *title, NSString *text);
 // Characters as people count them: Unicode code points, not UTF-16 units.
 NSUInteger FlycutCodePointCount(NSString *text);

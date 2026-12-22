@@ -32,6 +32,11 @@
 -(NSString *) credentialRuleInText:(NSString *)text;
 // What a rule's matches are called ("GitHub token", "password", "random string"); "credential" for an unknown id.
 -(NSString *) titleForRule:(NSString *)ruleId;
+// What a masked credential may show of itself: the static start of the rule's secret ("glpat-" of a GitLab token),
+// the longest of the rule's visible prefixes the secret starts with, else the secret's first character. For an id
+// without a rule of its own ("password", "random-string", a user's class) or a text the rule no longer finds a
+// secret in, the text's first character. "" for an empty text.
+-(NSString *) visibleStartOfText:(NSString *)text rule:(NSString *)ruleId;
 -(BOOL) isCredential:(NSString *)text;
 
 // Remembered on the clipping, so lists can ask for every row they draw.

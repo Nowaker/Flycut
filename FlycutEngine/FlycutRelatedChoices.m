@@ -113,7 +113,7 @@ static NSString *Preview(NSString *text)
 		NSUInteger count = [[group objectForKey:@"count"] unsignedIntegerValue];
 		FlycutRelatedChoice *choice = [[[FlycutRelatedChoice alloc] init] autorelease];
 		NSString *label = text && !credential ? [NSString stringWithFormat:@"“%@”", Preview(text)]
-			: text ? FlycutMaskedCredential([classifier credentialTitleOfText:text], text)
+			: text ? [classifier maskedTextOfText:text] ?: FlycutMaskedCredential(nil, nil, text)
 			: [NSString stringWithFormat:@"•••••••• credential, %@ characters", [group objectForKey:@"length"]];
 		choice.label = count > 1 ? [NSString stringWithFormat:@"%@ (%lu copies)", label, (unsigned long)count] : label;
 		choice.masked = credential || !text;

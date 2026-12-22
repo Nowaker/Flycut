@@ -90,6 +90,7 @@ static NSFont *HistoryPreviewFont(void)
 NSString *const FlycutOfferArchiveSearch = @"offerArchiveSearch";
 NSString *const FlycutAllowCredentialReveal = @"allowCredentialReveal";
 NSString *const FlycutAllowRemoveEverywhere = @"allowRemoveEverywhere";
+NSString *const FlycutShowCredentialStart = @"showCredentialStart";
 
 @implementation HistoryPanel {
 	NSSearchField *searchField;
@@ -567,7 +568,7 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	FlycutClipping *clipping = [self selectedClipping];
 	BOOL masked = [self isMasked:clipping];
 	preview.copiesWholeClippingOnly = masked || [clipping contentsDescribeItems];
-	NSString *contents = masked ? [FlycutMaskedCredential([[FlycutCredentialClassifier sharedClassifier] credentialTitleOfClipping:clipping], [clipping contents])
+	NSString *contents = masked ? [[[FlycutCredentialClassifier sharedClassifier] maskedTextOfClipping:clipping]
 								   stringByAppendingString:@"\n\nReveal it with ⌘R or the row's context menu. Copy and paste work as usual."]
 		: [clipping contents] ?: @"";
 	if ( [contents length] > kPreviewLimit )
@@ -915,7 +916,7 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
 	BOOL credential = [classifier isCredentialClipping:clipping];
 	cell.textField.stringValue = credential && clipping != revealedClipping
-		? FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents]) : [self titleForClipping:clipping];
+		? [classifier maskedTextOfClipping:clipping] : [self titleForClipping:clipping];
 	cell.textField.textColor = credential ? [NSColor systemRedColor]
 		: [clipping contentsDescribeItems] ? [NSColor secondaryLabelColor] : [NSColor labelColor];
 	NSString *details = [self subtitleForClipping:clipping];

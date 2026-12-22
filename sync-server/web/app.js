@@ -59,7 +59,8 @@ function subtitle(c) {
 		.filter(Boolean).join(" · ");
 }
 
-const masked = (c) => `•••••••• credential, ${c.length} characters`;
+// The server sends what a credential shows of itself ("glpat-•••••••• GitLab token, 26 characters"), never its text.
+const masked = (c) => c.masked || `•••••••• credential, ${c.length} characters`;
 
 function row(c) {
 	const title = c.credential ? masked(c) : c.title || "(empty)";
@@ -264,7 +265,7 @@ async function openManage(c, mode) {
 	// Reclassifying offers only the variants it would change.
 	for (const g of related.containing.filter((g) => mode === "remove" || g.credential !== (mode === "credential"))) {
 		choices.push({
-			label: g.credential || g.text === undefined ? `•••••••• credential, ${g.length} characters` : shortText(g.text),
+			label: g.credential || g.text === undefined ? masked(g) : shortText(g.text),
 			note: `contains this text · ${plural(g.count, "entry", "entries")} ${between(g.first, g.last)}`,
 			credential: g.credential, clippings: g.clippings, cids: [g.cid],
 		});

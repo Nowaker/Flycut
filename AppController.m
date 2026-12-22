@@ -160,6 +160,7 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 		@YES, FlycutAllowCredentialReveal,
 		@YES, FlycutAllowRemoveEverywhere,
 		@YES, FlycutMergeRelayedCopies,
+		@YES, FlycutShowCredentialStart,
         nil]];
 
 	/* For testing, the ability to force initial values of the sync settings:
@@ -969,13 +970,15 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 				pane = [tab view];
 	}
 	NSArray *titles = @[@"Offer server archive search", @"Allow temporary credential reveal", @"Enable Remove Everywhere",
-						@"Merge Universal Clipboard copies"];
-	NSArray *keys = @[FlycutOfferArchiveSearch, FlycutAllowCredentialReveal, FlycutAllowRemoveEverywhere, FlycutMergeRelayedCopies];
+						@"Merge Universal Clipboard copies", @"Show start of masked credentials"];
+	NSArray *keys = @[FlycutOfferArchiveSearch, FlycutAllowCredentialReveal, FlycutAllowRemoveEverywhere, FlycutMergeRelayedCopies,
+					  FlycutShowCredentialStart];
+	[[FlycutCredentialClassifier sharedClassifier] setShowsCredentialStart:[[NSUserDefaults standardUserDefaults] boolForKey:FlycutShowCredentialStart]];
 	for ( NSUInteger i = 0; i < [keys count]; i++ ) {
 		NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(14 + (i % 2) * 236, i < 2 ? 23 : 5, 232, 18)] autorelease];
 		[button setButtonType:NSSwitchButton];
 		[button setTitle:[titles objectAtIndex:i]];
-		[button setTag:i];
+		[button setIdentifier:[keys objectAtIndex:i]];
 		[self setBinding:@"value" forKey:[keys objectAtIndex:i] andOrAction:@selector(historyFeaturePreferenceChanged:) on:button];
 		[pane addSubview:button];
 	}
@@ -983,8 +986,10 @@ static NSString *const DefaultTextRecognitionLanguages = @"pl-PL,en-US";
 
 -(IBAction) historyFeaturePreferenceChanged:(NSButton *)sender
 {
-	if ( [sender tag] == 2 && [sender state] == NSControlStateValueOff )
+	if ( [[sender identifier] isEqual:FlycutAllowRemoveEverywhere] && [sender state] == NSControlStateValueOff )
 		historyRemovalGeneration++;
+	if ( [[sender identifier] isEqual:FlycutShowCredentialStart] )
+		[[FlycutCredentialClassifier sharedClassifier] setShowsCredentialStart:[sender state] == NSControlStateValueOn];
 	[historyPanel historyPreferencesChanged];
 }
 
@@ -2205,7 +2210,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 		NSUInteger index = [[indexes objectAtIndex:i] unsignedIntegerValue];
 		FlycutClipping *clipping = index < [clippings count] ? [clippings objectAtIndex:index] : nil;
 		[titles addObject:[classifier isCredentialClipping:clipping]
-			? FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents]) : (id)[NSNull null]];
+			? [classifier maskedTextOfClipping:clipping] : (id)[NSNull null]];
 	}
 	return titles;
 }
@@ -2752,7 +2757,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
     // A credential stays masked here too; pasting it works as usual.
     FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
     [bezel setText:[classifier isCredentialClipping:clipping]
-        ? FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents])
+        ? [classifier maskedTextOfClipping:clipping]
         : [NSString stringWithFormat:@"%@", [clipping contents]]];
     [bezel setCharString:[NSString stringWithFormat:@"%d of %d", [flycutOperator stackPosition] + 1, [flycutOperator jcListCount]]];
     NSString *localizedName = [clipping appLocalizedName];
@@ -2914,7 +2919,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
 	*masked = [classifier isCredentialClipping:clipping];
 	if ( *masked )
-		return FlycutMaskedCredential([classifier credentialTitleOfClipping:clipping], [clipping contents]);
+		return [classifier maskedTextOfClipping:clipping];
 	NSString *text = [[clipping contents] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	NSRange lineEnd = [text rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]];
 	if ( lineEnd.location != NSNotFound )

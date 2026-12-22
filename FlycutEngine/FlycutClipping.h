@@ -46,6 +46,7 @@ extern NSString *const FlycutUniversalClipboardMarkerType;
     FlycutCredentialState credentialState;
     NSString * credentialRule;
     NSUInteger credentialGeneration;
+    NSString * credentialStart;
     NSArray * clipItems;
     BOOL clipContentsDescribeItems;
     BOOL clipHasRecognizedText;
@@ -59,6 +60,8 @@ extern NSString *const FlycutUniversalClipboardMarkerType;
 // Why it counts as a credential, and which FlycutCredentialClassifier generation decided; with credentialState.
 @property (nonatomic, copy) NSString *credentialRule;
 @property (nonatomic, assign) NSUInteger credentialGeneration;
+// What a masked credential shows of itself (FlycutCredentialDetector -visibleStartOfText:rule:), worked out on first use.
+@property (nonatomic, copy) NSString *credentialStart;
 // The contents describe the items ("[image: PNG, 1920×1080, 1.2 MB]") because they have no text.
 @property (nonatomic, assign) BOOL contentsDescribeItems;
 @property (nonatomic, assign) BOOL hasRecognizedText;

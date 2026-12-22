@@ -191,7 +191,10 @@ machine filter, favorites, image previews and each clipping's formats to downloa
 hidden there: every copy is its own clipping.
 
 Credentials stay masked: the list and the detail never carry their text and search doesn't look inside
-it. **Reveal** fetches one clipping's text (`POST /web/api/reveal`, logged with the clipping id and the
+it. A masked credential shows its kind, length and static start, worked out on the server with the
+credential rules (`credential-rules.json`, a copy of `FlycutEngine/credential-rules.json`): a token's fixed
+prefix (`glpat-•••••••• GitLab token, 26 characters`), otherwise its first character. Run with
+`-web-credential-start=false` to show neither. **Reveal** fetches one clipping's text (`POST /web/api/reveal`, logged with the clipping id and the
 requester's address); **Hide** takes it out of the page again, and **Copy without showing** puts it on
 the clipboard without displaying it.
 

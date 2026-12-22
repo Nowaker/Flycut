@@ -19,6 +19,8 @@
 extern NSString *const FlycutOfferArchiveSearch;
 extern NSString *const FlycutAllowCredentialReveal;
 extern NSString *const FlycutAllowRemoveEverywhere;
+// Masked credentials show their static start: a token's "glpat-", a password's first character.
+extern NSString *const FlycutShowCredentialStart;
 
 @protocol HistoryPanelDelegate <NSObject>
 - (NSArray *)historyPanel:(HistoryPanel *)panel clippingsInFavorites:(BOOL)favorites;

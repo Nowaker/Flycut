@@ -19,7 +19,7 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
 @synthesize items = clipItems, contentsDescribeItems = clipContentsDescribeItems;
 @synthesize hasRecognizedText = clipHasRecognizedText;
 @synthesize relayed = clipRelayed;
-@synthesize credentialRule, credentialGeneration;
+@synthesize credentialRule, credentialGeneration, credentialStart;
 
 -(id) init
 {
@@ -86,6 +86,7 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
     clipContents = newContents;
     [old release];
     credentialState = FlycutCredentialUnknown;
+    [self setCredentialStart:nil];
     clipHasRecognizedText = NO;
     if ( newDisplayLength  > 0 ) {
         clipDisplayLength = newDisplayLength;
@@ -100,6 +101,7 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
     clipContents = newContents;
     [old release];
     credentialState = FlycutCredentialUnknown;
+    [self setCredentialStart:nil];
     clipHasRecognizedText = NO;
     [self resetDisplayString];
 }
@@ -325,6 +327,7 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
     [clipId release];
     [clipItems release];
     [credentialRule release];
+    [credentialStart release];
     clipDisplayLength = 0;
     [clipDisplayString release];
     clipHasName = 0;

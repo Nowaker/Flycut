@@ -11,3 +11,4 @@ xcuserdata
 xcshareddata
 tmp/
 !tmp/.keep
+__pycache__/

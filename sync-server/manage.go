@@ -195,6 +195,7 @@ type relatedGroup struct {
 	Text       string    `json:"text,omitempty"`
 	Length     int       `json:"length"`
 	Credential bool      `json:"credential"`
+	Masked     string    `json:"masked,omitempty"`
 	Count      int       `json:"count"`
 	First      int64     `json:"first"`
 	Last       int64     `json:"last"`
@@ -269,6 +270,9 @@ func (index *webIndex) related(target *webClipping, text string, texts bool) rel
 	for _, g := range groups {
 		if texts || !g.Credential {
 			g.Text = g.trimmed
+		}
+		if g.Credential {
+			g.Masked = index.mask(g.trimmed)
 		}
 		answer.Containing = append(answer.Containing, *g)
 	}

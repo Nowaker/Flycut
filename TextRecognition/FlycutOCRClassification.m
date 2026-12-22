@@ -16,7 +16,7 @@ int main(int argc, const char *argv[])
 		if ( !rules.length || !words.length )
 			return 1;
 		FlycutCredentialDetector *detector = [[FlycutCredentialDetector alloc] initWithRulesData:rules wordListData:words];
-		if ( detector.rulesVersion != 2 ) {
+		if ( detector.rulesVersion != 3 ) {
 			[detector release];
 			return 1;
 		}

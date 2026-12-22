@@ -1,0 +1,6 @@
+# The credential rules hold secret-shaped regexes from gitleaks and a pinned gitleaks commit hash.
+# Regenerating them can move these lines; update the line numbers here when it does.
+FlycutEngine/rules-source/flycut-rules.json:sourcegraph-access-token:5
+FlycutEngine/credential-rules.json:aws-amazon-bedrock-api-key-short-lived:45
+sync-server/credential-rules.json:aws-amazon-bedrock-api-key-short-lived:45
+sync-server/credential-rules.json:sourcegraph-access-token:5

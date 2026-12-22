@@ -52,6 +52,9 @@ type server struct {
 
 	webOnce  sync.Once
 	webState *webApp
+
+	// The web history shows nothing of a credential, not even its static start ("glpat-").
+	hideCredentialStart bool
 }
 
 func (s *server) path(machine string) string {
@@ -307,6 +310,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8742", "comma-separated host:port to listen on: loopback or Tailscale addresses, or names resolving only to such")
 	dataDir := flag.String("data", "", "directory holding the logs")
 	tokenFile := flag.String("token-file", "", "file containing the bearer token clients must send")
+	credentialStart := flag.Bool("web-credential-start", true, "show a masked credential's static start in the web history (\"glpat-\" of a GitLab token, a password's first character)")
 	ocr := addOCRBackfillFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -329,7 +333,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	store := &server{dir: *dataDir, token: token}
+	store := &server{dir: *dataDir, token: token, hideCredentialStart: !*credentialStart}
 	startOCR, err := ocr.prepare(store)
 	if err != nil {
 		log.Fatal(err)
