@@ -322,6 +322,22 @@ static NSArray *RichItems(NSArray *items, NSString **laidOut)
 @synthesize items, types, text, itemsDescription, primaryType, onlyPlainText, richItems, richText;
 
 // Keeps plain text whatever its size; otherwise drops the largest representations until the rest fit.
+// Whether all there is to the items is text without a character, which is how some apps clear the clipboard.
+static BOOL HoldOnlyEmptyText(NSArray *items)
+{
+	for ( NSArray *item in items )
+		for ( NSDictionary *representation in item ) {
+			NSString *type = [representation objectForKey:@"t"];
+			if ( IsMarkerType(type) || [type isEqualToString:FlycutUniversalClipboardMarkerType] )
+				continue;
+			// Not a plain text type, or text that can't be decoded: nil.
+			NSString *text = TextOfRepresentation(type, [representation objectForKey:@"d"]);
+			if ( !text || [text length] )
+				return NO;
+		}
+	return YES;
+}
+
 // Says whether it dropped any.
 static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long sizeLimit)
 {
@@ -401,7 +417,7 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 			[items addObject:item];
 	}
 	CFRelease(pasteboard);
-	if ( [items count] == 0 )
+	if ( HoldOnlyEmptyText(items) )
 		return nil;
 
 	FlycutPasteboardCapture *capture = [[[FlycutPasteboardCapture alloc] init] autorelease];

@@ -319,6 +319,29 @@ static void CaptureWithoutByteOrderMark(void)
 	CHECK([[CaptureOf(@[item], 1 << 20) text] hasSuffix:@"\uFEFF"], "only a leading one");
 }
 
+// Clearing the clipboard by copying empty text, as `pbcopy < /dev/null` does, isn't a copy of anything.
+static void CaptureOfEmptyText(void)
+{
+	NSString *text = NSPasteboardTypeString, *other = @"com.example.shape";
+	NSData *nothing = [NSData data];
+	CHECK(!CaptureOf(@[Item(@{text: @""})], 1 << 20), "empty text is no copy");
+	CHECK(!CaptureOf(@[Item(@{text: @"", @"public.utf16-plain-text": nothing})], 1 << 20), "nor in two encodings");
+	CHECK((!CaptureOf(@[Item(@{text: @""}), Item(@{text: @""})], 1 << 20)), "nor as two items");
+	CHECK((!CaptureOf(@[Item(@{text: @"", @"org.nspasteboard.ConcealedType": nothing})], 1 << 20)), "nor with a marker");
+	CHECK((!CaptureOf(@[Item(@{text: @"", FlycutUniversalClipboardMarkerType: nothing})], 1 << 20)), "nor from another device");
+
+	CHECK([[CaptureOf(@[Item(@{text: @" \n"})], 1 << 20) text] isEqualToString:@" \n"], "white space is text");
+	NSData *undecodable = [NSData dataWithBytes:"\xff\xfe\xff" length:3];
+	CHECK(CaptureOf(@[Item(@{text: undecodable})], 1 << 20), "text that can't be read isn't empty");
+	for ( NSDictionary *content in @[@{NSPasteboardTypePNG: undecodable}, @{NSPasteboardTypeFileURL: @"file:///tmp/a"}, @{other: @"shape"}, @{other: nothing}] ) {
+		NSMutableDictionary *both = [NSMutableDictionary dictionaryWithObject:@"" forKey:text];
+		[both addEntriesFromDictionary:content];
+		FlycutPasteboardCapture *capture = CaptureOf(@[Item(both)], 1 << 20);
+		CHECK(![capture text] && [[capture itemsDescription] length], "%s beside empty text is a copy", [[[content allKeys] firstObject] UTF8String]);
+	}
+	CHECK((CaptureOf(@[Item(@{text: @""}), Item(@{NSPasteboardTypeFileURL: @"file:///tmp/a"})], 1 << 20)), "so is a file in another item");
+}
+
 int main(int argc, const char *argv[])
 {
 	@autoreleasepool {
@@ -334,6 +357,7 @@ int main(int argc, const char *argv[])
 		PickleRoundTrip();
 		CaptureEnrichment();
 		CaptureWithoutByteOrderMark();
+		CaptureOfEmptyText();
 		if ( argc > 2 )
 			RealSlackCopy([NSString stringWithUTF8String:argv[2]]);
 		printf("%d failure%s\n", failures, failures == 1 ? "" : "s");

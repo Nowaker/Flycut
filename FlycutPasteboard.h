@@ -21,7 +21,7 @@
 
 @interface FlycutPasteboardCapture : NSObject
 
-// Nil if the pasteboard is empty. Representations are dropped, largest first and never plain text,
+// Nil if the pasteboard holds nothing, or only empty text. Representations are dropped, largest first and never plain text,
 // until the rest fit in sizeLimit bytes.
 +(instancetype) captureFromPasteboardNamed:(NSString *)name sizeLimit:(unsigned long long)sizeLimit;
 
