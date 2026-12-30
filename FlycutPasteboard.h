@@ -23,7 +23,13 @@
 
 // Nil if the pasteboard holds nothing, or only empty text. Representations are dropped, largest first and never plain text,
 // until the rest fit in sizeLimit bytes.
+// A Universal Clipboard copy can be on the pasteboard before its data is, or without it ever coming. One in which every
+// representation has zero bytes is read again for up to 7.5 seconds, as long as the pasteboard still holds it, and is
+// nil if nothing came. That blocks the calling thread, so don't call this on the main one.
 +(instancetype) captureFromPasteboardNamed:(NSString *)name sizeLimit:(unsigned long long)sizeLimit;
+// The same with a wait of the caller's: before each further reading it gets the number of readings so far, and returns
+// NO to give up.
++(instancetype) captureFromPasteboardNamed:(NSString *)name sizeLimit:(unsigned long long)sizeLimit waitForRelayedData:(BOOL (^)(NSUInteger readings))wait;
 
 // Arrays of {"t": type, "d": NSData}, one per pasteboard item.
 @property (nonatomic, readonly) NSArray *items;

@@ -338,6 +338,15 @@ static BOOL HoldOnlyEmptyText(NSArray *items)
 	return YES;
 }
 
+static BOOL HoldNoData(NSArray *items)
+{
+	for ( NSArray *item in items )
+		for ( NSDictionary *representation in item )
+			if ( [[representation objectForKey:@"d"] length] && !IsMarkerType([representation objectForKey:@"t"]) )
+				return NO;
+	return YES;
+}
+
 // Says whether it dropped any.
 static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long sizeLimit)
 {
@@ -368,10 +377,36 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 
 +(instancetype) captureFromPasteboardNamed:(NSString *)name sizeLimit:(unsigned long long)sizeLimit
 {
+	return [self captureFromPasteboardNamed:name sizeLimit:sizeLimit waitForRelayedData:^BOOL(NSUInteger readings) {
+		const NSTimeInterval pauses[] = {0.5, 1, 2, 4};
+		if ( readings > sizeof(pauses) / sizeof(*pauses) )
+			return NO;
+		[NSThread sleepForTimeInterval:pauses[readings - 1]];
+		return YES;
+	}];
+}
+
++(instancetype) captureFromPasteboardNamed:(NSString *)name sizeLimit:(unsigned long long)sizeLimit waitForRelayedData:(BOOL (^)(NSUInteger readings))wait
+{
 	PasteboardRef pasteboard = NULL;
 	if ( PasteboardCreate((CFStringRef)name, &pasteboard) != noErr || !pasteboard )
 		return nil;
 	PasteboardSynchronize(pasteboard);
+	FlycutPasteboardCapture *capture = nil;
+	BOOL awaitsData = YES;
+	for ( NSUInteger readings = 1; awaitsData; readings++ ) {
+		capture = [self captureFromPasteboard:pasteboard sizeLimit:sizeLimit awaitsRelayedData:&awaitsData];
+		// Another copy since is captured on its own, also when it is this one with its data.
+		if ( awaitsData && (!wait(readings) || (PasteboardSynchronize(pasteboard) & kPasteboardModified)) )
+			break;
+	}
+	CFRelease(pasteboard);
+	return capture;
+}
+
++(instancetype) captureFromPasteboard:(PasteboardRef)pasteboard sizeLimit:(unsigned long long)sizeLimit awaitsRelayedData:(BOOL *)awaitsData
+{
+	*awaitsData = NO;
 	ItemCount count = 0;
 	PasteboardGetItemCount(pasteboard, &count);
 
@@ -416,8 +451,8 @@ static BOOL DropRepresentationsBeyond(NSMutableArray *items, unsigned long long 
 		if ( [item count] )
 			[items addObject:item];
 	}
-	CFRelease(pasteboard);
-	if ( HoldOnlyEmptyText(items) )
+	*awaitsData = [offered containsObject:FlycutUniversalClipboardMarkerType] && HoldNoData(items);
+	if ( *awaitsData || HoldOnlyEmptyText(items) )
 		return nil;
 
 	FlycutPasteboardCapture *capture = [[[FlycutPasteboardCapture alloc] init] autorelease];

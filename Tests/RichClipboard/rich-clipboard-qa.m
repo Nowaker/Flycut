@@ -328,7 +328,6 @@ static void CaptureOfEmptyText(void)
 	CHECK(!CaptureOf(@[Item(@{text: @"", @"public.utf16-plain-text": nothing})], 1 << 20), "nor in two encodings");
 	CHECK((!CaptureOf(@[Item(@{text: @""}), Item(@{text: @""})], 1 << 20)), "nor as two items");
 	CHECK((!CaptureOf(@[Item(@{text: @"", @"org.nspasteboard.ConcealedType": nothing})], 1 << 20)), "nor with a marker");
-	CHECK((!CaptureOf(@[Item(@{text: @"", FlycutUniversalClipboardMarkerType: nothing})], 1 << 20)), "nor from another device");
 
 	CHECK([[CaptureOf(@[Item(@{text: @" \n"})], 1 << 20) text] isEqualToString:@" \n"], "white space is text");
 	NSData *undecodable = [NSData dataWithBytes:"\xff\xfe\xff" length:3];
@@ -340,6 +339,50 @@ static void CaptureOfEmptyText(void)
 		CHECK(![capture text] && [[capture itemsDescription] length], "%s beside empty text is a copy", [[[content allKeys] firstObject] UTF8String]);
 	}
 	CHECK((CaptureOf(@[Item(@{text: @""}), Item(@{NSPasteboardTypeFileURL: @"file:///tmp/a"})], 1 << 20)), "so is a file in another item");
+}
+
+// Universal Clipboard can put a copy on the pasteboard whose data comes later, or never.
+static void CaptureOfRelayedCopyWithoutData(void)
+{
+	NSString *text = NSPasteboardTypeString, *html = NSPasteboardTypeHTML, *png = NSPasteboardTypePNG;
+	NSData *nothing = [NSData data];
+	__block NSUInteger waits = 0;
+	FlycutPasteboardCapture *(^capture)(NSArray *, void (^)(NSPasteboard *, NSUInteger)) = ^FlycutPasteboardCapture *(NSArray *types, void (^meanwhile)(NSPasteboard *, NSUInteger)) {
+		waits = 0;
+		NSPasteboard *pasteboard = [NSPasteboard pasteboardWithUniqueName];
+		[pasteboard declareTypes:types owner:nil];
+		for ( NSString *type in types )
+			[pasteboard setData:nothing forType:type];
+		FlycutPasteboardCapture *result = [FlycutPasteboardCapture captureFromPasteboardNamed:[pasteboard name] sizeLimit:1 << 20 waitForRelayedData:^BOOL(NSUInteger readings) {
+			waits++;
+			if ( meanwhile )
+				meanwhile(pasteboard, readings);
+			return readings < 5;
+		}];
+		[pasteboard releaseGlobally];
+		return result;
+	};
+	NSArray *relayed = @[FlycutUniversalClipboardMarkerType, text, html];
+
+	CHECK(!capture(relayed, nil) && waits == 5, "a relayed copy whose data never comes is no copy, after %lu waits", (unsigned long)waits);
+	CHECK((!capture(@[FlycutUniversalClipboardMarkerType, png], nil)), "nor is an image");
+	CHECK(!capture(@[FlycutUniversalClipboardMarkerType], nil), "nor the marker alone");
+
+	FlycutPasteboardCapture *late = capture(relayed, ^(NSPasteboard *pasteboard, NSUInteger readings) {
+		if ( readings == 3 )
+			[pasteboard setString:@"came late" forType:text];
+	});
+	CHECK([[late text] isEqualToString:@"came late"] && [late relayed] && waits == 3, "data that comes later is captured, and the reading stops, after %lu waits", (unsigned long)waits);
+
+	CHECK(!capture(relayed, ^(NSPasteboard *pasteboard, NSUInteger readings) {
+		if ( readings == 2 ) {
+			[pasteboard clearContents];
+			[pasteboard setString:@"another copy" forType:text];
+		}
+	}) && waits == 2, "another copy meanwhile isn't taken for this one, after %lu waits", (unsigned long)waits);
+
+	CHECK(capture(@[text, html], nil) && !waits, "a copy made here is captured as before, without waiting");
+	CHECK(!capture(@[text], nil) && !waits, "and its empty text isn't waited for");
 }
 
 int main(int argc, const char *argv[])
@@ -358,6 +401,7 @@ int main(int argc, const char *argv[])
 		CaptureEnrichment();
 		CaptureWithoutByteOrderMark();
 		CaptureOfEmptyText();
+		CaptureOfRelayedCopyWithoutData();
 		if ( argc > 2 )
 			RealSlackCopy([NSString stringWithUTF8String:argv[2]]);
 		printf("%d failure%s\n", failures, failures == 1 ? "" : "s");
