@@ -33,12 +33,14 @@ typedef struct {
 	BOOL relayed;	// offered as Universal Clipboard delivers another device's copy
 	BOOL captioned;	// copied together with text of its own
 	BOOL blank;		// an image without text
+	BOOL browser;	// a browser's Copy Image: the image and an HTML tag for it
 } QAInput;
 
 static NSPasteboardItem *QAItem(QAInput input)
 {
 	NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
-	QARequire((!input.captioned || [item setString:QACaption forType:NSPasteboardTypeString])
+	QARequire((!input.browser || [item setString:@"<meta charset='utf-8'><img src=\"https://example.invalid/picture.png\"/>" forType:NSPasteboardTypeHTML])
+		&& (!input.captioned || [item setString:QACaption forType:NSPasteboardTypeString])
 		&& [item setData:input.media forType:input.mediaType]
 		&& (!input.relayed || [item setData:[NSData data] forType:@"com.apple.is-remote-clipboard"]), "could not create synthetic copy");
 	return item;
@@ -226,8 +228,8 @@ int FlycutRunOCRHistoryQA(int argc, char *argv[])
 {
 	@autoreleasepool {
 		NSString *mode = argc == 3 || (argc == 4 && strcmp(argv[2], "earlier") == 0) ? @(argv[2]) : @"";
-		QARequire(argc == 2 || argc == 4 || [@[@"relayed", @"captioned", @"blank"] containsObject:mode],
-			"expected private scratch directory [relayed | captioned | blank | earlier and the image's text | absolute FFmpeg path and movie type]");
+		QARequire(argc == 2 || argc == 4 || [@[@"relayed", @"captioned", @"blank", @"browser"] containsObject:mode],
+			"expected private scratch directory [relayed | captioned | blank | browser | earlier and the image's text | absolute FFmpeg path and movie type]");
 		BOOL earlier = [mode isEqual:@"earlier"], relayed = [mode isEqual:@"relayed"];
 		NSString *directory = [NSString stringWithUTF8String:argv[1]];
 		struct stat info;
@@ -257,10 +259,10 @@ int FlycutRunOCRHistoryQA(int argc, char *argv[])
 			puts("PASS earlier history: heading removed, a very wide image read again in full, a better text kept");
 			return 0;
 		}
-		[fixture exerciseOCRHistoryIn:directory input:(QAInput){type, media, relayed, [mode isEqual:@"captioned"], [mode isEqual:@"blank"]}];
+		[fixture exerciseOCRHistoryIn:directory input:(QAInput){type, media, relayed, [mode isEqual:@"captioned"], [mode isEqual:@"blank"], [mode isEqual:@"browser"]}];
 		[fixture release];
 		printf("PASS %s%s: named capture, real OCR, SQLite reload, original media, %s%s\n", type.UTF8String, mode.length ? [NSString stringWithFormat:@" (%@)", mode].UTF8String : "",
-			argc == 4 || mode.length ? "no source rewrite" : "text offered next to the image",
+			argc == 4 || (mode.length && ![mode isEqual:@"browser"]) ? "no source rewrite" : "text offered next to the image",
 			argc == 4 ? "; file URL and dropped privacy marker rejected" : "");
 		return 0;
 	}

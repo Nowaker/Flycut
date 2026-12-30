@@ -113,7 +113,10 @@ static NSString *TextOfRichRepresentation(NSString *type, NSData *data)
 	}
 	NSString *text = [[rich string] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	[rich release];
-	return [text length] ? text : nil;
+	// HTML that is only a picture, as a browser's Copy Image gives, reads as the character that stands for it.
+	NSMutableCharacterSet *nothing = [[[NSCharacterSet whitespaceAndNewlineCharacterSet] mutableCopy] autorelease];
+	[nothing addCharactersInString:@"\uFFFC"];
+	return [[text stringByTrimmingCharactersInSet:nothing] length] ? text : nil;
 }
 
 static NSString *TextOfItems(NSArray *items)

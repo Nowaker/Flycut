@@ -33,14 +33,19 @@ func (c *clipContent) removeRecognizedTextHeading(marked bool) {
 		return
 	}
 	before, text := c.text[:heading[0]], c.text[heading[1]:]
-	labelled := itemsLabel.MatchString(before)
+	// Before 1.9.8.12 the text of a browser's Copy Image was U+FFFC, the character that stands for the picture.
+	placeholder := before == "\ufffc"
+	labelled := placeholder || itemsLabel.MatchString(before)
 	if !labelled && !marked {
 		return
 	}
 	// A copy that already had the heading was read again. Recognized text has no blank lines, so this is ours too.
 	text, _, _ = strings.Cut(text, "\n\nImage transcription:\n")
 	if labelled && strings.TrimSpace(text) != "" {
-		c.text, c.Label = text, before
+		c.text = text
+		if !placeholder {
+			c.Label = before
+		}
 		return
 	}
 	// Copied with text of its own, which is what it pastes; or nothing was read.

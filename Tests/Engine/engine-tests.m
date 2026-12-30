@@ -1324,6 +1324,9 @@ static void RecognizedTextWithoutHeading(void)
 	FlycutClipping *caption = Headed([@"my own caption" stringByAppendingFormat:@"%@words in the image", heading], YES, NO);
 	[caption removeRecognizedTextHeading];
 	CHECK([[caption contents] isEqual:@"my own caption"] && !caption.hasRecognizedText && !caption.contentsDescribeItems, "a copy with text of its own keeps that text");
+	FlycutClipping *browser = Headed([@"\uFFFC" stringByAppendingFormat:@"%@words in the image", heading], YES, NO);
+	[browser removeRecognizedTextHeading];
+	CHECK([[browser contents] isEqual:@"words in the image"] && browser.hasRecognizedText && ![browser itemsLabel], "the character for a picture in HTML isn't text of its own");
 	FlycutClipping *empty = Headed([label stringByAppendingFormat:@"%@ \n", heading], YES, NO);
 	[empty removeRecognizedTextHeading];
 	CHECK([[empty contents] isEqual:label] && empty.contentsDescribeItems && !empty.hasRecognizedText, "without text it is an image again");

@@ -150,13 +150,14 @@ static BOOL IsItemsLabel(NSString *text)
 	if ( !text )
 		return;
 	NSString *before = [clipContents substringToIndex:RecognitionHeading(clipContents).location];
-	BOOL labelled = IsItemsLabel(before);
+	// Before 1.9.8.12 the text of a browser's Copy Image was U+FFFC, the character that stands for the picture.
+	BOOL placeholder = [before isEqualToString:@"\uFFFC"], labelled = placeholder || IsItemsLabel(before);
 	if ( !labelled && !clipHasRecognizedText )
 		return;
 	if ( labelled && [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] ) {
 		[self setContents:text];
 		[self setHasRecognizedText:YES];
-		[self setItemsLabel:before];
+		[self setItemsLabel:placeholder ? nil : before];
 		[self resetDisplayString];
 	} else {
 		// Copied with text of its own, which is what it pastes; or nothing was read.
