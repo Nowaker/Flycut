@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p tmp
 scratch=$(mktemp -d "$PWD/tmp/vision-worker.XXXXXX")
-trap 'rm -f "$scratch"/{worker,text.png,blank.png,expected,stdout,stderr}; rmdir "$scratch"' EXIT
+trap 'rm -f "$scratch"/{worker,text.png,blank.png,wide.png,narrow.png,shown,read,expected,stdout,stderr}; rmdir "$scratch"' EXIT
 
 xcrun --sdk macosx clang -fobjc-arc -mmacosx-version-min=10.15 -Wall -Wextra -Werror \
     -framework Foundation -framework Vision -framework ImageIO -framework CoreGraphics \
@@ -37,10 +37,30 @@ for level in accurate fast; do
     fi
 done
 
+# Vision alone drops most of images this long: a one-line terminal message, a narrow list. Every word has to be there,
+# but for a few it may misread, and the line has to stay one line.
+wide_text='server be https://example.org/a/b?id=17 lazy not gęś fetching some https://example.org/a/b?id=17 gęś /tmp/demo/build-42 2026-12-28 finished kot present sprawdzić https://example.org/a/b?id=17 timeout user@host 2026-12-28'
+magick -background '#1e1e1e' -fill '#d4d4d4' -font /System/Library/Fonts/Helvetica.ttc -pointsize 26 \
+    "label:$wide_text" -bordercolor '#1e1e1e' -border 8x0 "$scratch/wide.png"
+narrow_text=$(for row in {1..140}; do printf 'wiersz %d\n' "$((row + 100))"; done)
+magick -background white -fill '#111111' -font /System/Library/Fonts/Helvetica.ttc -pointsize 24 \
+    "label:$narrow_text" -bordercolor white -border 6x6 "$scratch/narrow.png"
+missing_words() { # shown text, image
+    printf '%s\n' "$1" | tr -s ' ' '\n' | sort > "$scratch/shown"
+    "$scratch/worker" --level accurate --languages pl-PL,en-US < "$2" > "$scratch/stdout" || fail 'a long image was rejected'
+    tr -s ' ' '\n' < "$scratch/stdout" | sort > "$scratch/read"
+    comm -23 "$scratch/shown" "$scratch/read" | wc -l
+}
+missing=$(missing_words "$wide_text" "$scratch/wide.png")
+(( missing <= 7 )) || fail "a very wide image lost $((missing)) of its 23 words"
+[[ $(wc -l < "$scratch/stdout") -eq 1 && $(<"$scratch/stdout") == server* && $(<"$scratch/stdout") == *2026-12-28 ]] || fail 'a very wide line did not come back as one line'
+missing=$(missing_words "$narrow_text" "$scratch/narrow.png")
+(( missing <= 14 )) || fail "a very narrow image lost $((missing)) of its 280 words"
+
 if printf 'not an image' | "$scratch/worker" > "$scratch/stdout" 2> "$scratch/stderr"; then
     fail 'malformed input succeeded'
 fi
 [[ ! -s "$scratch/stdout" && $(<"$scratch/stderr") == 'invalid image' ]] \
     || fail 'malformed input did not produce only the fixed diagnostic'
 
-printf 'PASS: synthetic PNG OCR, blank PNG and malformed input\n'
+printf 'PASS: synthetic PNG OCR, blank PNG, very long images and malformed input\n'
