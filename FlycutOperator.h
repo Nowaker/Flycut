@@ -79,8 +79,14 @@
 -(FlycutClipping*)clippingForPasteFromStackPosition;
 -(FlycutClipping*)clippingForPasteFromIndex:(int) position;
 #ifdef FLYCUT_MAC
-// Main thread only. A missing or changed clipping is never recreated.
+// Main thread only. A missing or changed clipping is never recreated. The text becomes the contents of a clipping copied
+// without text; one that has recognized text already gets it only if it is clearly more complete.
 -(FlycutClipping *)attachTranscription:(NSString *)transcription toClippingID:(NSString *)identifier expectedContents:(NSString *)expectedContents expectedItemsFingerprint:(NSString *)expectedItemsFingerprint;
+// Shares the clippings this Mac recorded with recognized text under a heading (FlycutClipping -removeRecognizedTextHeading)
+// again without it. NO while the history isn't ready for that yet.
+-(BOOL)shareRecognizedTextsWithoutHeading;
+// The clippings this Mac recorded of one image so long and narrow that text was missed in it before 1.9.8.11.
+-(NSArray *)clippingsOfLongImages;
 -(FlycutVideoOCRClassification)classifyVideoOCRText:(NSString *)text;
 -(FlycutClipping *)videoClippingForRecognitionTarget:(NSDictionary *)target;
 -(BOOL)attachVideoTranscription:(NSString *)transcription toTarget:(NSDictionary *)target;

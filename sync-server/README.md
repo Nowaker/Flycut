@@ -103,7 +103,7 @@ Purging a clipping removes its blobs at once (see Classifying and purging).
 
 ### Image text recognition
 
-New macOS clients can append recognized text to the existing clipping. They send a normal `put` with the same clipping ID, rank and media and the optional `recognizedText: true` marker. Older clients ignore the marker; updated Macs use it to offer the enriched plain text alongside the original formats.
+New macOS clients can append recognized text to the existing clipping. They send a normal `put` with the same clipping ID, rank and media and the optional `recognizedText: true` marker. The text is the contents; `itemsLabel` says what the image is (`[image: PNG, 1920×1080, 1.2 MB]`) and is shown, never pasted. FlyCut before 1.9.8.11 put the label, a heading (`Image transcription:`) and the text into the contents together; those lines stay as they are, and the server and the clients take them apart when they read them. Older clients ignore the marker; updated Macs use it to offer the enriched plain text alongside the original formats.
 
 The macOS server's optional `-ocr-backfill` startup flag enables one pass over the live image revisions in History and Favorites. It requires `-ocr-vision`, `-ocr-classifier`, `-ocr-classifier-rules`, and `-ocr-classifier-words` with absolute paths, plus `-ocr-revision` to identify the helper and classifier configuration. Change the revision when helper or detector inputs change. The same revision resumes without processing completed images again, including images where no text was found.
 

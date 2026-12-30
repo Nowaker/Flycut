@@ -482,7 +482,7 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 
 	NSStringCompareOptions options = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch;
 	NSIndexSet *matching = [allClippings indexesOfObjectsWithOptions:NSEnumerationConcurrent passingTest:^BOOL(FlycutClipping *clipping, NSUInteger idx, BOOL *stop) {
-		NSString *contents = FoldUndecomposableLetters([clipping contents]);
+		NSString *contents = FoldUndecomposableLetters([clipping searchableText]);
 		for ( NSString *word in words )
 			if ( [contents rangeOfString:word options:options].location == NSNotFound )
 				return NO;
@@ -962,6 +962,8 @@ static NSString *FoldUndecomposableLetters(NSString *string)
 - (NSString *)subtitleForClipping:(FlycutClipping *)clipping
 {
 	NSMutableArray *parts = [NSMutableArray array];
+	if ( [clipping itemsLabel] )
+		[parts addObject:[clipping itemsLabel]];
 	NSString *app = [clipping appLocalizedName];
 	if ( [app length] > 0 )
 		[parts addObject:app];

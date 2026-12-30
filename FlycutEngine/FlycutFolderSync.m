@@ -486,6 +486,8 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[event setObject:[classifier contentIdOfText:[clipping contents]] forKey:@"cid"];
 	if ( [clipping hasRecognizedText] )
 		[event setObject:@YES forKey:@"recognizedText"];
+	if ( [clipping itemsLabel] )
+		[event setObject:[clipping itemsLabel] forKey:@"itemsLabel"];
 	if ( [clipping relayed] )
 		[event setObject:@YES forKey:@"relayed"];
 	NSArray *items = [self eventItemsForClipping:clipping sealed:[self eventNeedsSealing:event]];
@@ -507,8 +509,13 @@ static NSString *PurgeKey(int list, NSString *clipId)
 -(BOOL) eventNeedsSealing:(NSDictionary *)event
 {
 	NSString *contents = [event objectForKey:@"contents"];
-	return crypto && ![[event objectForKey:@"described"] boolValue]
-		&& [contents isKindOfClass:[NSString class]] && [classifier isCredentialText:contents];
+	if ( !crypto || [[event objectForKey:@"described"] boolValue] || ![contents isKindOfClass:[NSString class]] )
+		return NO;
+	if ( [classifier isCredentialText:contents] )
+		return YES;
+	// Lines from before 1.9.8.11 hold recognized text under a heading, but the user classifies the text alone.
+	NSString *text = [[event objectForKey:@"recognizedText"] isEqual:@YES] ? FlycutTextAfterRecognitionHeading(contents) : nil;
+	return [text length] && [classifier isCredentialText:text];
 }
 
 // Puts the items' data in this machine's blob directory, sealed or as hard links to the blob store.
@@ -579,6 +586,11 @@ static NSString *PurgeKey(int list, NSString *clipId)
 	if ( [event objectForKey:@"items"] )
 		[event setObject:sealedItems forKey:@"items"];
 	return YES;
+}
+
+-(BOOL) sharesClipping:(FlycutClipping *)clipping inList:(FlycutHistoryList)list
+{
+	return [[historyDB syncStateForClipId:[clipping clipId] inList:list].machine isEqualToString:machineId];
 }
 
 -(NSDictionary *) localPutOfClipping:(FlycutClipping *)clipping inList:(FlycutHistoryList)list
@@ -1052,6 +1064,9 @@ static NSString *PurgeKey(int list, NSString *clipId)
 		[clipping setContentsDescribeItems:[[event objectForKey:@"described"] boolValue]];
 		[clipping setHasRecognizedText:[[event objectForKey:@"recognizedText"] isEqual:@YES]];
 		[clipping setRelayed:[[event objectForKey:@"relayed"] isEqual:@YES]];
+		[clipping setItemsLabel:[self stringIn:event forKey:@"itemsLabel"]];
+		[clipping removeRecognizedTextHeading];
+		[clipping resetDisplayString];
 		[pendingChanges[list] setObject:clipping forKey:clipId];
 		[clipping release];
 		return FlycutEventApplied;

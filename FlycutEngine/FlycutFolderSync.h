@@ -94,6 +94,8 @@ typedef void (^FlycutOwnLogCompletion)(NSData *log, NSNumber *fileNumber, BOOL (
 
 // Purges clippings by {"list", "id"}, whether or not this machine has them; those it has leave their store.
 -(void) purgeEntries:(NSArray *)entries;
+// The newest change of the clipping is this machine's, so what it says in the logs is this machine's to correct.
+-(BOOL) sharesClipping:(FlycutClipping *)clipping inList:(FlycutHistoryList)list;
 // Classifies texts by content id for every machine.
 -(void) classifyContentIds:(NSArray *)cids as:(NSString *)cls;
 

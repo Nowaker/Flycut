@@ -951,7 +951,7 @@ static void RelayedCopiesInStore(void)
 	SECTION("Universal Clipboard copies: one entry, the copying machine's");
 	NSString *png = @"1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa";
 	NSString *otherPng = @"77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa77aa";
-	NSString *recognized = [kImageDescription stringByAppendingString:@"\n\nImage transcription:\nfixture words"];
+	NSString *recognized = @"fixture words";
 	SetArgumentDefault(FlycutMergeRelayedCopies, nil);
 
 	// The copying machine's entry first, then the relayed copy from the pasteboard.
@@ -1285,6 +1285,95 @@ static void RelayedCopiesSync(void)
 		  "the database holds what the list shows");
 }
 
+static NSArray *PngItem(BOOL relayed)
+{
+	NSString *png = @"1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa1d8258c15d97aaaa";
+	NSDictionary *image = @{@"t": @"public.png", @"b": png, @"n": @70};
+	return relayed ? @[@[image, @{@"t": FlycutUniversalClipboardMarkerType, @"b": png, @"n": @0}]] : @[@[image]];
+}
+
+static FlycutClipping *Headed(NSString *contents, BOOL marked, BOOL relayed)
+{
+	FlycutClipping *clipping = TextCopy(@"HEADED", contents, 100, 7, relayed);
+	[clipping setItems:PngItem(relayed)];
+	[clipping setHasRecognizedText:marked];
+	return clipping;
+}
+
+static void RecognizedTextWithoutHeading(void)
+{
+	SECTION("recognized text: stored, shown and shared without the heading of earlier versions");
+	NSString *label = @"[image: PNG, 2×2, 70 bytes]", *heading = @"\n\nImage transcription:\n";
+	NSString *old = [NSString stringWithFormat:@"%@%@first line\nsecond line", label, heading];
+
+	FlycutClipping *clipping = Headed(old, YES, NO);
+	[clipping removeRecognizedTextHeading];
+	CHECK([[clipping contents] isEqual:@"first line\nsecond line"] && [[clipping itemsLabel] isEqual:label] && clipping.hasRecognizedText && clipping.headingRemoved,
+		"the text is the contents, the label is kept apart");
+	CHECK([[clipping displayString] isEqual:[label stringByAppendingString:@" first line"]], "a menu shows both");
+	CHECK([[clipping searchableText] containsString:@"2×2"] && [[clipping searchableText] containsString:@"second"], "a search finds both");
+	FlycutClipping *copied = Headed(old, NO, NO);
+	[copied removeRecognizedTextHeading];
+	CHECK([[copied contents] isEqual:old] && !copied.headingRemoved && ![copied itemsLabel], "the same words copied by the user stay");
+	FlycutClipping *relayed = Headed(old, NO, YES);
+	[relayed removeRecognizedTextHeading];
+	CHECK([[relayed contents] isEqual:@"first line\nsecond line"] && relayed.hasRecognizedText, "Universal Clipboard's copy of such a clipping loses it too");
+	FlycutClipping *twice = Headed([old stringByAppendingFormat:@"%@first line\nsecond line", heading], YES, NO);
+	[twice removeRecognizedTextHeading];
+	CHECK([[twice contents] isEqual:@"first line\nsecond line"], "text read twice is kept once");
+	FlycutClipping *caption = Headed([@"my own caption" stringByAppendingFormat:@"%@words in the image", heading], YES, NO);
+	[caption removeRecognizedTextHeading];
+	CHECK([[caption contents] isEqual:@"my own caption"] && !caption.hasRecognizedText && !caption.contentsDescribeItems, "a copy with text of its own keeps that text");
+	FlycutClipping *empty = Headed([label stringByAppendingFormat:@"%@ \n", heading], YES, NO);
+	[empty removeRecognizedTextHeading];
+	CHECK([[empty contents] isEqual:label] && empty.contentsDescribeItems && !empty.hasRecognizedText, "without text it is an image again");
+	FlycutClipping *video = Headed(@"[video: MP4, 1 MB]\n\nVideo transcription:\n[0s] one\n[3s] two", YES, NO);
+	[video removeRecognizedTextHeading];
+	CHECK([[video contents] isEqual:@"[0s] one\n[3s] two"] && [[video itemsLabel] isEqual:@"[video: MP4, 1 MB]"], "a video's text keeps its times");
+
+	// An image that says "OK" and a copied "OK" aren't duplicates of each other.
+	CHECK(![clipping isEqual:TextCopy(@"TEXT", [clipping contents], 100, 1, NO)], "an image isn't a duplicate of a text it shows");
+
+	NSString *folder = ScratchPath(@"heading");
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], "heading folder exists");
+	FlycutSyncCrypto *crypto = [[[FlycutSyncCrypto alloc] initWithToken:@"test-only-heading"] autorelease];
+	NSString *own = [folder stringByAppendingPathComponent:@"own-mac.jsonl"];
+	NSString *(^line)(NSString *, NSString *, NSString *) = ^NSString *(NSString *clipId, NSString *machine, NSString *contents) {
+		NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"v": @1, @"op": @"put", @"list": @0, @"id": clipId, @"at": @100, @"m": machine, @"rank": @7,
+			@"contents": contents, @"recognizedText": @YES, @"ts": @100} options:0 error:nil];
+		return [[[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] autorelease] stringByAppendingString:@"\n"];
+	};
+	CHECK([line(@"OWN", @"own-mac", old) writeToFile:own atomically:YES encoding:NSUTF8StringEncoding error:nil], "an earlier version's own log");
+	CHECK([line(@"PEER", @"peer-mac", old) writeToFile:[folder stringByAppendingPathComponent:@"peer-mac.jsonl"] atomically:YES encoding:NSUTF8StringEncoding error:nil], "and a peer's");
+	TestMachine *machine = [[[TestMachine alloc] initNamed:@"own-mac" folder:folder crypto:crypto] autorelease];
+	FlycutClipping *stored = Headed(old, YES, NO);
+	[stored setItems:nil];
+	[stored setClipId:@"OWN"];
+	[machine.db replaceList:FlycutHistoryListClippings withClippings:@[stored]];
+	[machine.db setSyncState:(FlycutSyncState){ 100, @"own-mac", NO } forClipId:@"OWN" inList:FlycutHistoryListClippings];
+	FlycutClipping *loaded = [[machine.db clippingsInList:FlycutHistoryListClippings withDisplayLength:40] firstObject];
+	CHECK(loaded.headingRemoved && [[loaded contents] isEqual:@"first line\nsecond line"] && [[loaded itemsLabel] isEqual:label] && loaded.rank == 7, "an earlier version's database row loads without it");
+	CHECK([machine.sync start] && PrepareLog(machine.sync), "the log is read");
+	int peerIndex = [machine.history indexOfClippingWithId:@"PEER"];
+	FlycutClipping *peer = peerIndex >= 0 ? [machine.history clippingAtPosition:peerIndex] : nil;
+	CHECK([[peer contents] isEqual:@"first line\nsecond line"] && [[peer itemsLabel] isEqual:label], "an earlier version's line arrives without it");
+	CHECK([machine.sync sharesClipping:loaded inList:FlycutHistoryListClippings] && ![machine.sync sharesClipping:peer inList:FlycutHistoryListClippings], "each machine corrects its own lines only");
+	CHECK([[[machine ownPutOf:@"OWN"] objectForKey:@"contents"] isEqual:old], "reading rewrites no line");
+
+	// Classifying the text covers the line that still has the heading.
+	[machine.sync classifyContentIds:@[[machine.classifier contentIdOfText:@"first line\nsecond line"]] as:FlycutCredentialClassCredential];
+	CHECK(PrepareLog(machine.sync) && [[machine ownPutOf:@"OWN"] objectForKey:@"enc"] && ![[machine ownPutOf:@"OWN"] objectForKey:@"contents"],
+		"a text marked as a credential is sealed in a line with the heading");
+	[machine.sync stop];
+
+	// What this version shares.
+	FlycutHistoryDB *db = NewHistoryDB(@"label", @"label");
+	[db replaceList:FlycutHistoryListClippings withClippings:@[clipping]];
+	FlycutClipping *reloaded = [[db clippingsInList:FlycutHistoryListClippings withDisplayLength:40] firstObject];
+	CHECK([[reloaded itemsLabel] isEqual:label] && [[reloaded contents] isEqual:[clipping contents]] && !reloaded.headingRemoved && [[reloaded displayString] hasPrefix:label],
+		"the label survives the database");
+}
+
 static NSDictionary *Ref(int list, FlycutClipping *clipping)
 {
 	return @{@"list": @(list), @"id": [clipping clipId], @"ts": @([clipping timestamp])};
@@ -1483,6 +1572,7 @@ int main(int argc, const char *argv[])
 		PurgeKeepsCleanupUntilItCanFinish();
 		RuntimeAppendDoesNotMaskLaunchCompaction();
 		UpdatedClippingPersistence();
+		RecognizedTextWithoutHeading();
 		DialogModel();
 		[[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];
 		printf("%d checks, %d failed\n", checks, failures);

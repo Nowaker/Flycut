@@ -411,6 +411,9 @@ static BOOL IsMachineName(NSString *machine)
 	[clipping setClipId:StringIn(event, @"id")];
 	[clipping setRank:[[event objectForKey:@"rank"] doubleValue]];
 	[clipping setContentsDescribeItems:[[event objectForKey:@"described"] boolValue]];
+	[clipping setHasRecognizedText:[[event objectForKey:@"recognizedText"] isEqual:@YES]];
+	[clipping setItemsLabel:StringIn(event, @"itemsLabel")];
+	[clipping removeRecognizedTextHeading];
 	return clipping;
 }
 

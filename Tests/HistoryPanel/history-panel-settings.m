@@ -152,13 +152,23 @@ static void CheckRecognizedTextRefresh(HistoryPanel *panel, Fixtures *fixtures)
 	[panel reloadClippings];
 	[panel selectRow:0];
 	Check([preview.string hasPrefix:@"[image: PNG"], "image row previews its description");
-	NSString *recognized = @"[image: PNG, 2×2, 70 bytes]\n\nImage transcription:\nfixture words";
+	NSString *recognized = @"fixture words";
 	image.contentsDescribeItems = NO;
 	image.contents = recognized;
 	image.hasRecognizedText = YES;
+	image.itemsLabel = @"[image: PNG, 2×2, 70 bytes]";
 	image.credentialState = FlycutCredentialNo;
 	[panel reloadClippings];
 	Check([preview.string hasPrefix:recognized], "the selected row's preview shows text recognized after it was drawn");
+	NSTableView *table = [panel valueForKey:@"table"];
+	NSTableCellView *cell = (NSTableCellView *)[(id<NSTableViewDelegate>)panel tableView:table viewForTableColumn:table.tableColumns.firstObject row:0];
+	NSString *subtitle = ((NSTextField *)[cell viewWithTag:2]).stringValue;
+	Check([cell.textField.stringValue isEqual:recognized] && [subtitle hasPrefix:image.itemsLabel], "the row shows the text, and below it that it is an image");
+	search.stringValue = @"png fixture";
+	[panel reloadClippings];
+	Check([panel numberOfRowsInTableView:table] > 0, "a search finds the label and the text");
+	search.stringValue = @"";
+	[panel reloadClippings];
 }
 
 int main(void)

@@ -331,7 +331,15 @@
 		[self addClipping:[clipping contents] ofType:[clipping type] items:items contentsDescribeItems:[clipping contentsDescribeItems] && [items count]
 				  fromApp:[clipping appLocalizedName] withAppBundleURL:[clipping appBundleURL] target:nil clippingAddedSelector:NULL];
 		FlycutStore *history = [self primaryStore];
-		done([history jcListCount] > 0 ? [history clippingAtPosition:0] : nil);
+		FlycutClipping *added = [history jcListCount] > 0 ? [history clippingAtPosition:0] : nil;
+		if ( [clipping hasRecognizedText] && ![added hasRecognizedText] && [items count] && [[added items] isEqual:items]
+			&& [[added contents] isEqualToString:[clipping contents]] ) {
+			[added setHasRecognizedText:YES];
+			[added setItemsLabel:[clipping itemsLabel]];
+			[added resetDisplayString];
+			[history persistUpdatedClipping:added];
+		}
+		done(added);
 		[store endBlobHandoff];
 	}];
 }
@@ -1182,12 +1190,25 @@
 	return match;
 }
 
--(void)persistRecognizedContents:(NSString *)contents forClipping:(FlycutClipping *)match
+static NSUInteger LettersAndDigits(NSString *text)
+{
+	NSCharacterSet *counted = [NSCharacterSet alphanumericCharacterSet];
+	NSUInteger count = 0;
+	for ( NSUInteger index = 0; index < [text length]; index++ )
+		count += [counted characterIsMember:[text characterAtIndex:index]];
+	return count;
+}
+
+// The text takes the place of the contents, which said what the items are and become their label.
+-(void)persistRecognizedText:(NSString *)text forClipping:(FlycutClipping *)match
 {
 	[[match retain] autorelease];
+	NSString *label = [[([match contentsDescribeItems] ? [match contents] : [match itemsLabel]) retain] autorelease];
 	[match setContentsDescribeItems:NO];
-	[match setContents:contents];
+	[match setContents:text];
 	[match setHasRecognizedText:YES];
+	[match setItemsLabel:label];
+	[match resetDisplayString];
 	[[self primaryStore] persistUpdatedClipping:match];
 	[favoritesStore persistUpdatedClipping:match];
 	[self actionAfterListModification];
@@ -1201,28 +1222,64 @@
 	if ( !match )
 		return nil;
 
-	NSString *contents = [NSString stringWithFormat:@"%@\n\nImage transcription:\n%@", expectedContents, text];
-	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
-	// A heading can defeat standalone detection or move a match past the scan limit.
-	if ( ![classifier isCredentialText:contents] ) {
-		if ( [classifier isCredentialClipping:match] || [classifier isCredentialText:text] )
+	if ( [match hasRecognizedText] ) {
+		NSUInteger known = LettersAndDigits(expectedContents);
+		if ( LettersAndDigits(text) < known + MAX(3, known / 100) )
 			return nil;
+	} else if ( ![match contentsDescribeItems] )
+		return nil;
+	FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
+	// Text that is a credential as a whole is kept, masked and sealed; text with one in a line of its own isn't.
+	if ( ![classifier isCredentialText:text] )
 		for ( NSString *line in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] )
 			if ( [classifier isCredentialText:line] )
 				return nil;
-	}
 
-	[self persistRecognizedContents:contents forClipping:match];
+	[self persistRecognizedText:text forClipping:match];
 	return match;
+}
+
+-(BOOL)recordedHere:(FlycutClipping *)clipping inStore:(FlycutStore *)store
+{
+	return !folderSync || [folderSync sharesClipping:clipping inList:[store persistenceListId]];
+}
+
+-(BOOL)shareRecognizedTextsWithoutHeading
+{
+	if ( disableStore || (folderSync && ![folderSync ready]) )
+		return NO;
+	for ( FlycutStore *store in @[[self primaryStore], favoritesStore] )
+		for ( FlycutClipping *clipping in [[[store allClippings] copy] autorelease] )
+			if ( [clipping headingRemoved] && [self recordedHere:clipping inStore:store] )
+				[store persistUpdatedClipping:clipping];
+	return YES;
+}
+
+-(NSArray *)clippingsOfLongImages
+{
+	NSRegularExpression *size = [NSRegularExpression regularExpressionWithPattern:@"^\\[image: [^,\\]]+, (\\d+)×(\\d+), [^\\]]+\\]$" options:0 error:nil];
+	NSMutableArray *found = [NSMutableArray array];
+	for ( FlycutStore *store in @[[self primaryStore], favoritesStore] )
+		for ( FlycutClipping *clipping in [store allClippings] ) {
+			if ( ![clipping contentsDescribeItems] && ![clipping hasRecognizedText] )
+				continue;
+			NSString *label = [clipping itemsLabel] ?: [clipping contents];
+			NSTextCheckingResult *match = [size firstMatchInString:label options:0 range:NSMakeRange(0, [label length])];
+			if ( !match )
+				continue;
+			double width = [[label substringWithRange:[match rangeAtIndex:1]] doubleValue], height = [[label substringWithRange:[match rangeAtIndex:2]] doubleValue];
+			// The shapes FlycutVisionWorker reads rearranged.
+			if ( (width >= height * 8 || height >= width * 4) && [self recordedHere:clipping inStore:store] )
+				[found addObject:clipping];
+		}
+	return found;
 }
 
 -(FlycutClipping *)videoClippingForRecognitionTarget:(NSDictionary *)target
 {
 	FlycutClipping *match = [self clippingForTranscriptionID:[target objectForKey:@"id"] expectedContents:[target objectForKey:@"contents"]
 										   expectedItemsFingerprint:[target objectForKey:@"fingerprint"] strict:YES];
-	if ( !match || [match hasRecognizedText] || [self classifyVideoOCRText:[match contentsDescribeItems] ? @"" : [match contents]] != FlycutVideoOCRSafe )
-		return nil;
-	return match;
+	return [match contentsDescribeItems] && [self classifyVideoOCRText:@""] == FlycutVideoOCRSafe ? match : nil;
 }
 
 -(BOOL)attachVideoTranscription:(NSString *)transcription toTarget:(NSDictionary *)target
@@ -1230,10 +1287,7 @@
 	FlycutClipping *match = [self videoClippingForRecognitionTarget:target];
 	if ( !match || ![transcription length] || [self classifyVideoOCRText:transcription] != FlycutVideoOCRSafe )
 		return NO;
-	NSString *contents = [NSString stringWithFormat:@"%@\n\nVideo transcription:\n%@", [match contents], transcription];
-	if ( [self classifyVideoOCRText:contents] != FlycutVideoOCRSafe )
-		return NO;
-	[self persistRecognizedContents:contents forClipping:match];
+	[self persistRecognizedText:transcription forClipping:match];
 	return YES;
 }
 #endif

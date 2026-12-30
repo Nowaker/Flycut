@@ -58,8 +58,7 @@
 // Puts richItems on the pasteboard, so the copy just made pastes with its formatting.
 -(BOOL) writeRichFormatsToPasteboard:(NSPasteboard *)pasteboard;
 
-// The image to read text from: the first image of a copy, with or without text of its own, that holds no
-// file and isn't marked concealed, transient or auto-generated. Nil for any other copy, or when the size
+// The image to read text from: the first image of a copy that holds no file and isn't marked concealed, transient or auto-generated. Nil for any other copy, or when the size
 // limit dropped the image.
 -(NSData *) recognizableImageData;
 // The single retained inline MOV/MP4 representation in storedItems, or nil. Eligibility uses the

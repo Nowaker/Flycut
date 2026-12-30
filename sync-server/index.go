@@ -43,6 +43,9 @@ type logEvent struct {
 	Cls       string             `json:"cls"`
 	CID       string             `json:"cid"`
 	Relayed   bool               `json:"relayed"`
+
+	RecognizedText bool   `json:"recognizedText"`
+	ItemsLabel     string `json:"itemsLabel"`
 }
 
 // What a put event says of a clipping, and what follows from that alone. Indexes share it, so it doesn't
@@ -55,6 +58,7 @@ type clipContent struct {
 	Described                   bool
 	Items                       [][]representation
 	Relayed                     bool            // a copy Universal Clipboard brought from another device (relayed.go)
+	Label                       string          // what the items are, when the text was read from them (heading.go)
 	event                       json.RawMessage // the put event as stored in its log
 	text, trimmed               string          // opened if sealed; trimmed of White_Space
 	length                      int
@@ -242,6 +246,10 @@ func newClipContent(e *logEvent, line []byte, s *sealer) *clipContent {
 			return c
 		}
 		c.text = opened
+	}
+	if e.RecognizedText || c.Relayed && c.hasImage() {
+		c.Label = e.ItemsLabel
+		c.removeRecognizedTextHeading(e.RecognizedText)
 	}
 	c.length = utf8.RuneCountInString(c.text)
 	c.trimmed = trimWhiteSpace(c.text)

@@ -20,6 +20,9 @@ typedef NS_ENUM(int, FlycutCredentialState) {
 // The empty flavor macOS adds to a copy Universal Clipboard brought from another device.
 extern NSString *const FlycutUniversalClipboardMarkerType;
 
+// The text after the heading removeRecognizedTextHeading looks for; nil without one.
+NSString *FlycutTextAfterRecognitionHeading(NSString *contents);
+
 @interface FlycutClipping : NSObject {
 // What must a clipping hold?
 // The text
@@ -50,6 +53,8 @@ extern NSString *const FlycutUniversalClipboardMarkerType;
     NSArray * clipItems;
     BOOL clipContentsDescribeItems;
     BOOL clipHasRecognizedText;
+    NSString * clipItemsLabel;
+    BOOL clipHeadingRemoved;
     BOOL clipRelayed;
 }
 
@@ -64,13 +69,25 @@ extern NSString *const FlycutUniversalClipboardMarkerType;
 @property (nonatomic, copy) NSString *credentialStart;
 // The contents describe the items ("[image: PNG, 1920×1080, 1.2 MB]") because they have no text.
 @property (nonatomic, assign) BOOL contentsDescribeItems;
+// The contents are text read from the items' image or video. itemsLabel then says what the items are, as the
+// contents did before the text was read ("[image: PNG, 1920×1080, 1.2 MB]"); it is shown, never pasted.
 @property (nonatomic, assign) BOOL hasRecognizedText;
+@property (nonatomic, copy) NSString *itemsLabel;
 // Copied on another device and handed over by Universal Clipboard (the copy offered com.apple.is-remote-clipboard).
 @property (nonatomic, assign) BOOL relayed;
 
+// FlyCut before 1.9.8.11 kept label and text together in the contents, under a heading. Takes such contents apart, for
+// a clipping with recognized text and for the copy of one that Universal Clipboard brought; the same words in any
+// other clipping are what the user copied. Call it once everything else about a stored clipping is set.
+-(void) removeRecognizedTextHeading;
+// removeRecognizedTextHeading changed the contents, so what is stored still has the heading.
+@property (nonatomic, readonly) BOOL headingRemoved;
+
 // Identifies the items' data: equal for two copies of the same data, empty without items.
 -(NSString *) itemsFingerprint;
-// What duplicate removal compares: the text, or for a described clipping, its data.
+// What a search looks through: the contents, and the label shown with them.
+-(NSString *) searchableText;
+// What duplicate removal compares: the text, or for a clipping that was copied without text, its data.
 -(NSString *) dedupeKey;
 -(NSArray *) blobAddresses;
 // Takes the representations whose data is at those addresses out of the items; YES if any were.

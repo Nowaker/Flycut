@@ -58,7 +58,7 @@ The preferences panel allows you to customize a large number of settings, severa
 
 **Image text and Universal Clipboard (Mac)**
 
-When FlyCut reads text in a copied image, it puts that text on the clipboard next to the image, so pasting into a text-only app pastes the text. Turn this off with **Preferences > Text Recognition > Also put the text on the clipboard, next to the image**. A copy that Universal Clipboard brought from another device is never rewritten, so FlyCut never replaces that device's clipboard.
+When FlyCut reads text in a copied image, it puts that text on the clipboard next to the image, so pasting into a text-only app pastes the text. Turn this off with **Preferences > Text Recognition > Also put the text on the clipboard, next to the image**. Only the text itself is pasted; the lists also show what the image is. An image copied together with text of its own keeps that text, and nothing is read from it. A copy that Universal Clipboard brought from another device is never rewritten, so FlyCut never replaces that device's clipboard.
 
 A copy made on one Mac reaches the other Macs nearby through Universal Clipboard and through FlyCut's sync. **Preferences > History > Merge Universal Clipboard copies** (on by default) keeps one entry for it, the one from the Mac it was copied on. Removing that entry, or marking it as a credential, covers the copy the other Mac recorded too. A copy from a device that doesn't sync, such as an iPhone, is kept.
 
@@ -74,4 +74,4 @@ FlyCut masks what looks like a credential and seals it in sync. A masked token s
 
 Use **Preferences > Video OCR** to read text in copied inline MOV or MP4 clips. This build does not bundle a decoder. Set the decoder field to a trusted local FFmpeg 9.1 executable (tested with Homebrew `9.1_1`, available through `/opt/homebrew/opt/ffmpeg/bin/ffmpeg` when that version is installed). FlyCut does not search `PATH` or download a decoder. Recheck compatibility if that path points to a different build.
 
-Video OCR is enabled by default when an executable is configured. The default scan covers up to 20 seconds and 12 sampled frames. FlyCut adds observations with timestamps to the original history entry; it does not follow file links or change the live clipboard for video. Use **Cancel Text Recognition** in the menu to stop. If the decoder is unavailable or recognition fails, the original copy stays unchanged.
+Video OCR is enabled by default when an executable is configured. The default scan covers up to 20 seconds and 12 sampled frames. FlyCut makes the text, with timestamps, what the history entry pastes next to the video. A video copied together with text of its own keeps that text; it does not follow file links or change the live clipboard for video. Use **Cancel Text Recognition** in the menu to stop. If the decoder is unavailable or recognition fails, the original copy stays unchanged.

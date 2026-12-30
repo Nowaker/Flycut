@@ -55,7 +55,7 @@ function byteCount(n) {
 }
 
 function subtitle(c) {
-	return [machineName(c.machine), c.app, relativeTime(c.ts), c.length > 200 ? `${c.length} characters` : null]
+	return [c.label, machineName(c.machine), c.app, relativeTime(c.ts), c.length > 200 ? `${c.length} characters` : null]
 		.filter(Boolean).join(" · ");
 }
 

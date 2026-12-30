@@ -1717,8 +1717,10 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
                    dispatch_async(dispatch_get_main_queue(), ^{
                        if ( ! [pbCount isEqualTo:pbBlockCount] ) {
                            BOOL added = [flycutOperator addClipping:contents ofType:type items:items contentsDescribeItems:described relayed:relayed fromApp:[currRunningApp localizedName] withAppBundleURL:currRunningApp.bundleURL.path target:self clippingAddedSelector:@selector(updateMenu)];
-                            if ( added && imageAddress )
-                                [self recognizeTextInImageAt:imageAddress ofClipping:[flycutOperator clippingAtStackPosition] copiedAtChangeCount:capturedCount rewritable:rewritable];
+                            // The newest clipping copied again isn't added again, but its text goes on the clipboard again.
+                            FlycutClipping *newest = imageAddress ? [flycutOperator clippingAtStackPosition] : nil;
+                            if ( imageAddress && (added || [[newest items] isEqual:items]) )
+                                [self recognizeTextInImageAt:imageAddress ofClipping:newest copiedAtChangeCount:capturedCount rewritable:rewritable];
                             else if ( added && video && [jcPasteboard changeCount] == capturedCount ) {
                                 FlycutClipping *clipping = [flycutOperator clippingAtStackPosition];
                                 if ( [[clipping items] isEqual:items] && [[clipping contents] isEqual:contents] )
@@ -1870,6 +1872,8 @@ static NSArray *VideoRecognitionPresetTitles(const NSUInteger *values, NSString 
 	// Enable notification from CloudKit
 	[NSApp registerForRemoteNotificationTypes:NSRemoteNotificationTypeNone];// silent push notification!
 #endif
+
+	[self performSelector:@selector(reviseEarlierRecognitions) withObject:nil afterDelay:30];
 
 	//Create our hot key
 	[self toggleMainHotKey:[NSNull null]];
@@ -2336,7 +2340,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 #pragma mark Text recognition
 
 // Text is read from an image by FlycutVisionWorker, a separate executable using macOS's Vision framework
-// (macOS 10.15 or later), one image at a time. The text is added to the image's clipping when it's ready,
+// (macOS 10.15 or later), one image at a time. The text becomes what the image's clipping pastes when it's ready,
 // so the copy itself goes into the history at once, as always. An image whose reading timed out gets one
 // more try, behind the images already waiting.
 
@@ -2427,6 +2431,13 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 {
 	if ( ![self recognizesImageText] || ![[clipping blobAddresses] containsObject:address] )
 		return;
+	if ( [clipping hasRecognizedText] ) {
+		[self putRecognizedTextOfClipping:clipping onClipboardCopiedAt:changeCount rewritable:rewritable];
+		return;
+	}
+	// Copied with text of its own, which is what it pastes and shows.
+	if ( ![clipping contentsDescribeItems] )
+		return;
 	NSDictionary *target = @{@"id": [clipping clipId], @"contents": [clipping contents], @"fingerprint": [clipping itemsFingerprint],
 							 @"changeCount": @(changeCount), @"rewritable": @(rewritable)};
 	id known = [recognitionResults objectForKey:[self recognitionResultKeyForAddress:address level:[self textRecognitionLevel] languages:[self textRecognitionLanguages]]];
@@ -2444,6 +2455,41 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 	[request setAddress:address];
 	[request setTargets:[NSMutableArray arrayWithObject:target]];
 	[self enqueueRecognition:request];
+}
+
+// Once per history: what FlyCut before 1.9.8.11 stored with recognized text is brought in line, and images it read
+// incompletely are read again. Waits for the history to load and sync, and for text recognition to be switched on.
+-(void) reviseEarlierRecognitions
+{
+	NSString *revised = @"recognizedTextRevision";
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	if ( [defaults integerForKey:revised] >= 1 )
+		return;
+	if ( ![flycutOperator shareRecognizedTextsWithoutHeading] ) {
+		[self performSelector:_cmd withObject:nil afterDelay:30];
+		return;
+	}
+	if ( ![self recognizesImageText] )
+		return;
+	NSString *level = [self textRecognitionLevel], *languages = [self textRecognitionLanguages];
+	for ( FlycutClipping *clipping in [flycutOperator clippingsOfLongImages] )
+		[flycutOperator restoreDataOfClipping:clipping completion:^{
+			for ( NSArray *item in [clipping items] )
+				for ( NSDictionary *representation in item ) {
+					NSString *address = [representation objectForKey:@"b"];
+					if ( ![(NSString *)[representation objectForKey:@"t"] isEqual:NSPasteboardTypePNG] || [recognitionResults objectForKey:[self recognitionResultKeyForAddress:address level:level languages:languages]] )
+						continue;
+					FlycutRecognitionRequest *request = [[[FlycutRecognitionRequest alloc] init] autorelease];
+					[request setAddress:address];
+					[request setTargets:[NSMutableArray arrayWithObject:@{@"id": [clipping clipId], @"contents": [clipping contents],
+						@"fingerprint": [clipping itemsFingerprint], @"changeCount": @(NSNotFound), @"rewritable": @NO}]];
+					// Past the limit for new copies, which drops the oldest.
+					[recognitionQueue addObject:request];
+				}
+			[self startNextRecognition];
+			[self updateRecognitionIndicator];
+		}];
+	[defaults setInteger:1 forKey:revised];
 }
 
 -(void) recognizeTextInVideo:(NSDictionary *)video ofClipping:(FlycutClipping *)clipping
@@ -2817,6 +2863,7 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
     FlycutCredentialClassifier *classifier = [FlycutCredentialClassifier sharedClassifier];
     [bezel setText:[classifier isCredentialClipping:clipping]
         ? [classifier maskedTextOfClipping:clipping]
+        : [clipping itemsLabel] ? [NSString stringWithFormat:@"%@\n%@", [clipping itemsLabel], [clipping contents]]
         : [NSString stringWithFormat:@"%@", [clipping contents]]];
     [bezel setCharString:[NSString stringWithFormat:@"%d of %d", [flycutOperator stackPosition] + 1, [flycutOperator jcListCount]]];
     NSString *localizedName = [clipping appLocalizedName];

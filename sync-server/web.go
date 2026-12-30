@@ -154,6 +154,7 @@ type webListItem struct {
 	Masked      string `json:"masked,omitempty"`
 	CID         string `json:"cid,omitempty"`
 	Described   bool   `json:"described,omitempty"`
+	Label       string `json:"label,omitempty"`
 	HasImage    bool   `json:"hasImage,omitempty"`
 	FormatCount int    `json:"formats,omitempty"`
 }
@@ -183,7 +184,7 @@ var rasterTypes = map[string]string{
 
 func listItem(c *webClipping) webListItem {
 	item := webListItem{ID: c.ID, List: c.List, Machine: c.Machine, App: c.App, Ts: c.Ts, Length: c.length,
-		Credential: c.credential(), CID: c.cid, Described: c.Described}
+		Credential: c.credential(), CID: c.cid, Described: c.Described, Label: c.Label}
 	if c.credential() {
 		item.Masked = c.masked
 	} else {
@@ -213,7 +214,7 @@ func (c *webClipping) matches(words []string, machine string) bool {
 	// A credential's text isn't searched: matches would tell its text to whoever can search.
 	haystack := strings.ToLower(c.App + "\n" + c.Machine)
 	if !c.credential() {
-		haystack += "\n" + strings.ToLower(c.text)
+		haystack += "\n" + strings.ToLower(c.text+"\n"+c.Label)
 		if ocr := c.ocr.Load(); ocr != nil && ocr.available() {
 			haystack += "\n" + ocr.text
 		}

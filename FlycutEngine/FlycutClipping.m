@@ -14,10 +14,26 @@
 
 NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipboard";
 
+static NSRange RecognitionHeading(NSString *contents)
+{
+	return [contents rangeOfString:@"\n\n(Image|Video) transcription:\n" options:NSRegularExpressionSearch];
+}
+
+NSString *FlycutTextAfterRecognitionHeading(NSString *contents)
+{
+	NSRange heading = RecognitionHeading(contents ?: @"");
+	if ( heading.location == NSNotFound )
+		return nil;
+	NSString *text = [contents substringFromIndex:NSMaxRange(heading)];
+	// A copy that already had the heading was read again. Recognized text has no blank lines, so the second is ours too.
+	NSRange again = [text rangeOfString:@"\n\nImage transcription:\n"];
+	return again.location == NSNotFound ? text : [text substringToIndex:again.location];
+}
+
 @implementation FlycutClipping
 
 @synthesize items = clipItems, contentsDescribeItems = clipContentsDescribeItems;
-@synthesize hasRecognizedText = clipHasRecognizedText;
+@synthesize hasRecognizedText = clipHasRecognizedText, itemsLabel = clipItemsLabel, headingRemoved = clipHeadingRemoved;
 @synthesize relayed = clipRelayed;
 @synthesize credentialRule, credentialGeneration, credentialStart;
 
@@ -88,6 +104,7 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
     credentialState = FlycutCredentialUnknown;
     [self setCredentialStart:nil];
     clipHasRecognizedText = NO;
+    [self setItemsLabel:nil];
     if ( newDisplayLength  > 0 ) {
         clipDisplayLength = newDisplayLength;
     }
@@ -103,7 +120,50 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
     credentialState = FlycutCredentialUnknown;
     [self setCredentialStart:nil];
     clipHasRecognizedText = NO;
+    [self setItemsLabel:nil];
     [self resetDisplayString];
+}
+
+// "[image: PNG, 1920×1080, 1.2 MB]", or several in a row, as FlycutDescribePasteboardItems writes them.
+static BOOL IsItemsLabel(NSString *text)
+{
+	return [text rangeOfString:@"^\\[[a-z]+: [^\\]\n]+\\]( \\[[a-z]+: [^\\]\n]+\\])*$" options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+-(BOOL) broughtImage
+{
+	BOOL image = NO, marked = clipRelayed;
+	for ( NSArray *item in clipItems )
+		for ( NSDictionary *representation in item ) {
+			NSString *type = [representation objectForKey:@"t"];
+			image = image || [@[@"public.png", @"public.jpeg", @"public.tiff", @"public.heic", @"com.compuserve.gif"] containsObject:type];
+			marked = marked || [type isEqual:FlycutUniversalClipboardMarkerType];
+		}
+	return image && marked;
+}
+
+-(void) removeRecognizedTextHeading
+{
+	if ( !clipHasRecognizedText && ![self broughtImage] )
+		return;
+	NSString *text = FlycutTextAfterRecognitionHeading(clipContents);
+	if ( !text )
+		return;
+	NSString *before = [clipContents substringToIndex:RecognitionHeading(clipContents).location];
+	BOOL labelled = IsItemsLabel(before);
+	if ( !labelled && !clipHasRecognizedText )
+		return;
+	if ( labelled && [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] ) {
+		[self setContents:text];
+		[self setHasRecognizedText:YES];
+		[self setItemsLabel:before];
+		[self resetDisplayString];
+	} else {
+		// Copied with text of its own, which is what it pastes; or nothing was read.
+		[self setContents:before];
+		[self setContentsDescribeItems:labelled];
+	}
+	clipHeadingRemoved = YES;
 }
 
 -(void) setType:(NSString *)newType
@@ -178,6 +238,8 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
     } else {
         newDisplayString = [NSString stringWithString:firstLineOfClipping];
     }
+    if ( [clipItemsLabel length] )
+        newDisplayString = [NSString stringWithFormat:@"%@ %@", clipItemsLabel, newDisplayString];
     [newDisplayString retain];
     clipDisplayString = newDisplayString;
 }
@@ -273,9 +335,15 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
 	return fingerprint;
 }
 
+-(NSString *) searchableText
+{
+	return [clipItemsLabel length] ? [NSString stringWithFormat:@"%@\n%@", clipItemsLabel, clipContents] : clipContents;
+}
+
 -(NSString *) dedupeKey
 {
-	return clipContentsDescribeItems ? [@"\x01" stringByAppendingString:[self itemsFingerprint]] : clipContents;
+	return clipContentsDescribeItems || (clipHasRecognizedText && [clipItems count])
+		? [@"\x01" stringByAppendingString:[self itemsFingerprint]] : clipContents;
 }
 
 -(NSArray *) blobAddresses
@@ -326,6 +394,7 @@ NSString *const FlycutUniversalClipboardMarkerType = @"com.apple.is-remote-clipb
     [appBundleURL release];
     [clipId release];
     [clipItems release];
+    [clipItemsLabel release];
     [credentialRule release];
     [credentialStart release];
     clipDisplayLength = 0;

@@ -732,7 +732,7 @@ static BOOL ClippingOutranks(FlycutClipping *a, FlycutClipping *b)
         enumerator = [subArray objectEnumerator];
         int index = 0;
         while ( aClipping = [enumerator nextObject] ) { // Forward enumerator so we find the most recent N matches
-            if ([[aClipping contents] rangeOfString:search options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            if ([[aClipping searchableText] rangeOfString:search options:NSCaseInsensitiveSearch].location != NSNotFound) {
                 [returnArray insertObject:[aClipping displayString] atIndex:0];
                 howMany--;
                 if (0 == howMany)
@@ -770,7 +770,7 @@ static BOOL ClippingOutranks(FlycutClipping *a, FlycutClipping *b)
         enumerator = [subArray objectEnumerator];
         int index = 0;
         while ( aClipping = [enumerator nextObject] ) { // Forward enumerator so we find the most recent N matches
-            if ([[aClipping contents] rangeOfString:search options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            if ([[aClipping searchableText] rangeOfString:search options:NSCaseInsensitiveSearch].location != NSNotFound) {
                 [returnArray addObject:[NSNumber numberWithInt:index]];
                 howMany--;
                 if (0 == howMany)

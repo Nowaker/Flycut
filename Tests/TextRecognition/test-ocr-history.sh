@@ -8,7 +8,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-$HOME/Applications/Xcode-26.3.app/Contents
 mkdir -p tmp
 scratch=$(mktemp -d "$PWD/tmp/ocr-history.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir -m 700 "$scratch/image-history" "$scratch/relayed-history" "$scratch/mov-history" "$scratch/mp4-history"
+mkdir -m 700 "$scratch/image-history" "$scratch/relayed-history" "$scratch/captioned-history" "$scratch/blank-history" "$scratch/earlier-history" "$scratch/mov-history" "$scratch/mp4-history"
 identity="net.flycut.ocr-history-qa.$(uuidgen)"
 
 build_settings=(-configuration Debug -sdk macosx -disableAutomaticPackageResolution
@@ -35,5 +35,12 @@ render_frame 'Second frame' "$scratch/frame-1.png"
 fixture="$app/Contents/MacOS/FlycutOCRHistoryQA"
 "$fixture" "$scratch/image-history" < "$scratch/frame-0.png"
 "$fixture" "$scratch/relayed-history" relayed < "$scratch/frame-0.png"
+"$fixture" "$scratch/captioned-history" captioned < "$scratch/frame-0.png"
+magick -size 1200x250 xc:white "$scratch/blank.png"
+"$fixture" "$scratch/blank-history" blank < "$scratch/blank.png"
+wide_text='warning the server refused the connection after a timeout while copying the folder and some objects may not be present in the backup because the network cable was unplugged and the example finished without errors again'
+magick -background '#1e1e1e' -fill '#d4d4d4' -font /System/Library/Fonts/Helvetica.ttc -pointsize 26 \
+    "label:$wide_text" -bordercolor '#1e1e1e' -border 8x0 "$scratch/wide.png"
+"$fixture" "$scratch/earlier-history" earlier "$wide_text" < "$scratch/wide.png"
 "$fixture" "$scratch/mov-history" "$ffmpeg" com.apple.quicktime-movie < "$scratch/text.mov"
 "$fixture" "$scratch/mp4-history" "$ffmpeg" public.mpeg-4 < "$scratch/text.mp4"
